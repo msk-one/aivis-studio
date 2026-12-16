@@ -438,6 +438,247 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+const VALID_SHADERS = new Set<string>(HYPERFRAMES_SHADERS);
+const VALID_SFX = new Set<string>(SFX_ENUM);
+const VALID_VERTICAL_MODES = new Set<string>(["focal_crop", "facecam_split", "cinema_hud_card"]);
+const VALID_DISPLAY_FONTS = new Set<string>(["Anton", "Space Grotesk", "Inter"]);
+const VALID_BODY_FONTS = new Set<string>(["Inter", "Space Grotesk"]);
+const VALID_CAPTION_STYLES = new Set<string>(["pill_karaoke", "kinetic_slam", "clean_highlight"]);
+const VALID_OVERLAY_POSITIONS = new Set<string>(["top_safe", "center_safe", "lower_third_safe"]);
+const VALID_OVERLAY_ENTRANCES = new Set<string>(["slam", "slide_up", "scale_pop", "glitch_in"]);
+const VALID_BADGE_ASPECTS = new Set<string>(["1:1", "4:3", "16:9"]);
+const VALID_BADGE_PLACEMENTS = new Set<string>(["top_left_safe", "top_right_safe", "above_caption"]);
+
+function normalizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  let cleaned = value.trim();
+  if (!cleaned.startsWith("#")) cleaned = `#${cleaned}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(cleaned)) return cleaned;
+  if (/^#[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const [, r, g, b] = cleaned;
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
+}
+
+function asNonEmptyString(value: unknown, fallback: string, maxLen?: number): string {
+  const s = typeof value === "string" ? value.trim() : "";
+  const chosen = s.length > 0 ? s : fallback;
+  return maxLen !== undefined ? chosen.slice(0, maxLen) : chosen;
+}
+
+function asOptionalNonEmptyString(value: unknown, maxLen?: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const s = value.trim();
+  if (!s) return undefined;
+  return maxLen !== undefined ? s.slice(0, maxLen) : s;
+}
+
+function asFiniteNumber(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function normalizeRawBlueprintPreParse(
+  raw: Record<string, unknown>,
+  input: DirectorPlanInput,
+  modelId: DirectorModelId,
+): Record<string, unknown> {
+  const obj: Record<string, unknown> = { ...raw };
+  obj.schemaVersion = "1.0.0";
+  obj.directorModel = modelId;
+  obj.fps = input.fps;
+
+  const title = asNonEmptyString(obj.title, "Gameplay Highlights", 160);
+  const hookOneLiner = asNonEmptyString(obj.hookOneLiner, title, 200);
+  const narrativeGoal = asNonEmptyString(
+    obj.narrativeGoal,
+    input.scenarioPrompt.trim() || "Editorial gameplay highlight montage",
+    500,
+  );
+  obj.title = title;
+  obj.hookOneLiner = hookOneLiner;
+  obj.narrativeGoal = narrativeGoal;
+  obj.targetDurationSec = round3(
+    clamp(asFiniteNumber(obj.targetDurationSec, input.targetDurationSec), 5, 180),
+  );
+
+  const rawTheme =
+    obj.theme && typeof obj.theme === "object"
+      ? (obj.theme as Record<string, unknown>)
+      : {};
+  obj.theme = {
+    groundHex: normalizeHexColor(rawTheme.groundHex, "#0B0E14"),
+    surfaceHex: normalizeHexColor(rawTheme.surfaceHex, "#151A26"),
+    inkHex: normalizeHexColor(rawTheme.inkHex, "#F8FAFC"),
+    accentHex: normalizeHexColor(rawTheme.accentHex, "#FF4D2D"),
+    accentBrightHex: normalizeHexColor(rawTheme.accentBrightHex, "#FFD166"),
+    displayFont:
+      typeof rawTheme.displayFont === "string" && VALID_DISPLAY_FONTS.has(rawTheme.displayFont)
+        ? rawTheme.displayFont
+        : "Anton",
+    bodyFont:
+      typeof rawTheme.bodyFont === "string" && VALID_BODY_FONTS.has(rawTheme.bodyFont)
+        ? rawTheme.bodyFont
+        : "Inter",
+    captionStyle:
+      typeof rawTheme.captionStyle === "string" && VALID_CAPTION_STYLES.has(rawTheme.captionStyle)
+        ? rawTheme.captionStyle
+        : "pill_karaoke",
+    vignetteOpacity: round3(clamp(asFiniteNumber(rawTheme.vignetteOpacity, 0.24), 0, 0.85)),
+    grainOpacity: round3(clamp(asFiniteNumber(rawTheme.grainOpacity, 0.05), 0, 0.35)),
+  };
+
+  obj.useVoiceover = Boolean(obj.useVoiceover);
+  obj.voiceName = asNonEmptyString(obj.voiceName, "River", 80);
+  obj.useBgm = Boolean(obj.useBgm);
+  obj.bgmPrompt =
+    typeof obj.bgmPrompt === "string" ? obj.bgmPrompt.trim().slice(0, 400) : "";
+  obj.bgmTargetBpm = Math.round(clamp(asFiniteNumber(obj.bgmTargetBpm, 120), 60, 200));
+  obj.bgmBaseVolume = round3(clamp(asFiniteNumber(obj.bgmBaseVolume, 0.22), 0, 1));
+  obj.useGraphicOverlays = Boolean(obj.useGraphicOverlays);
+
+  const rawScenes = Array.isArray(obj.scenes) ? obj.scenes : [];
+  obj.scenes = rawScenes
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+    .slice(0, 24)
+    .map((s, idx) => {
+      const rawTrans =
+        s.transitionOut && typeof s.transitionOut === "object"
+          ? (s.transitionOut as Record<string, unknown>)
+          : {};
+      const rawShader = typeof rawTrans.shader === "string" ? rawTrans.shader.trim() : "none";
+      const shader = VALID_SHADERS.has(rawShader) ? rawShader : "whip-pan";
+      const transSfx =
+        typeof rawTrans.sfx === "string" && VALID_SFX.has(rawTrans.sfx.trim())
+          ? rawTrans.sfx.trim()
+          : "none";
+      const peakSfx =
+        typeof s.peakSfx === "string" && VALID_SFX.has(s.peakSfx.trim())
+          ? s.peakSfx.trim()
+          : "none";
+      const verticalMode =
+        typeof s.verticalMode === "string" && VALID_VERTICAL_MODES.has(s.verticalMode.trim())
+          ? s.verticalMode.trim()
+          : "focal_crop";
+
+      return {
+        sceneId: asNonEmptyString(s.sceneId, `scene_${String(idx + 1).padStart(2, "0")}`),
+        clipId: asNonEmptyString(s.clipId, input.manifest.clips[0]?.clip_id ?? "clip_001"),
+        trimStartSec: round3(Math.max(0, asFiniteNumber(s.trimStartSec, 0))),
+        durationSec: round3(clamp(asFiniteNumber(s.durationSec, 4.5), 0.8, 45)),
+        playbackRate: round3(clamp(asFiniteNumber(s.playbackRate, 1.0), 0.5, 2.5)),
+        peakOffsetInSceneSec: round3(Math.max(0, asFiniteNumber(s.peakOffsetInSceneSec, 1.5))),
+        beatLabel: asNonEmptyString(s.beatLabel, `Beat ${idx + 1}`, 120),
+        verticalMode,
+        focalCenterXNorm: round3(clamp(asFiniteNumber(s.focalCenterXNorm, 0.5), 0, 1)),
+        focalCenterYNorm: round3(clamp(asFiniteNumber(s.focalCenterYNorm, 0.5), 0, 1)),
+        peakPunchZoom: round3(clamp(asFiniteNumber(s.peakPunchZoom, 1.08), 1.0, 1.35)),
+        gameplayVolume: round3(clamp(asFiniteNumber(s.gameplayVolume, 0.85), 0, 1.5)),
+        transitionOut: {
+          shader,
+          durationSec: round3(clamp(asFiniteNumber(rawTrans.durationSec, shader === "none" ? 0 : 0.45), 0, 1.5)),
+          sfx: transSfx,
+        },
+        peakSfx,
+      };
+    });
+
+  const rawVo = Array.isArray(obj.voiceoverSegments) ? obj.voiceoverSegments : [];
+  obj.voiceoverSegments = rawVo
+    .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+    .map((v, idx) => {
+      const text = typeof v.text === "string" ? v.text.trim().slice(0, 600) : "";
+      if (!text) return null;
+      return {
+        id: asNonEmptyString(v.id, `vo_${String(idx + 1).padStart(2, "0")}`),
+        sceneIndex: Math.max(0, Math.round(asFiniteNumber(v.sceneIndex, idx))),
+        offsetInSceneSec: round3(Math.max(0, asFiniteNumber(v.offsetInSceneSec, 0.1))),
+        text,
+        stylePrompt: asNonEmptyString(v.stylePrompt, "Clear editorial narration", 300),
+        voiceName: asNonEmptyString(v.voiceName, String(obj.voiceName), 80),
+      };
+    })
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+
+  const rawOverlays = Array.isArray(obj.heroOverlays) ? obj.heroOverlays : [];
+  obj.heroOverlays = rawOverlays
+    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+    .map((o, idx) => {
+      const headline = typeof o.headline === "string" ? o.headline.trim().slice(0, 120) : "";
+      if (!headline) return null;
+      const position =
+        typeof o.position === "string" && VALID_OVERLAY_POSITIONS.has(o.position.trim())
+          ? o.position.trim()
+          : "top_safe";
+      const entranceAnimation =
+        typeof o.entranceAnimation === "string" &&
+        VALID_OVERLAY_ENTRANCES.has(o.entranceAnimation.trim())
+          ? o.entranceAnimation.trim()
+          : "slam";
+
+      const normalized: Record<string, unknown> = {
+        id: asNonEmptyString(o.id, `ov_${String(idx + 1).padStart(2, "0")}`),
+        sceneIndex: Math.max(0, Math.round(asFiniteNumber(o.sceneIndex, 0))),
+        startInSceneSec: round3(Math.max(0, asFiniteNumber(o.startInSceneSec, 0))),
+        durationSec: round3(clamp(asFiniteNumber(o.durationSec, 2.5), 0.35, 30)),
+        position,
+        headline,
+        entranceAnimation,
+      };
+      const eyebrow = asOptionalNonEmptyString(o.eyebrow, 60);
+      if (eyebrow !== undefined) normalized.eyebrow = eyebrow;
+      const subtext = asOptionalNonEmptyString(o.subtext, 160);
+      if (subtext !== undefined) normalized.subtext = subtext;
+      const badgeAssetId = asOptionalNonEmptyString(o.badgeAssetId);
+      if (badgeAssetId !== undefined) normalized.badgeAssetId = badgeAssetId;
+      const customHtmlFragment = asOptionalNonEmptyString(o.customHtmlFragment, 8000);
+      if (customHtmlFragment !== undefined) normalized.customHtmlFragment = customHtmlFragment;
+      const customCss = asOptionalNonEmptyString(o.customCss, 8000);
+      if (customCss !== undefined) normalized.customCss = customCss;
+      return normalized;
+    })
+    .filter((o): o is NonNullable<typeof o> => o !== null);
+
+  const rawBadges = Array.isArray(obj.graphicBadges) ? obj.graphicBadges : [];
+  obj.graphicBadges = rawBadges
+    .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === "object"))
+    .map((b, idx) => {
+      const prompt = typeof b.prompt === "string" ? b.prompt.trim().slice(0, 500) : "";
+      if (!prompt) return null;
+      return {
+        id: asNonEmptyString(b.id, `badge_${String(idx + 1).padStart(2, "0")}`),
+        sceneIndex: Math.max(0, Math.round(asFiniteNumber(b.sceneIndex, 0))),
+        prompt,
+        aspectRatio:
+          typeof b.aspectRatio === "string" && VALID_BADGE_ASPECTS.has(b.aspectRatio.trim())
+            ? b.aspectRatio.trim()
+            : "1:1",
+        placement:
+          typeof b.placement === "string" && VALID_BADGE_PLACEMENTS.has(b.placement.trim())
+            ? b.placement.trim()
+            : "top_right_safe",
+      };
+    })
+    .filter((b): b is NonNullable<typeof b> => b !== null);
+
+  const rawOutro =
+    obj.outroCta && typeof obj.outroCta === "object"
+      ? (obj.outroCta as Record<string, unknown>)
+      : {};
+  obj.outroCta = {
+    headline: asNonEmptyString(rawOutro.headline, "WATCH MORE BUILDS", 100),
+    subtext: typeof rawOutro.subtext === "string" ? rawOutro.subtext.trim().slice(0, 160) : "",
+    durationSec: round3(clamp(asFiniteNumber(rawOutro.durationSec, 3.0), 0, 8)),
+  };
+
+  obj.briefMarkdown = asNonEmptyString(obj.briefMarkdown, `# ${title}\n\n${narrativeGoal}`);
+  obj.storyboardMarkdown = asNonEmptyString(obj.storyboardMarkdown, `# Storyboard — ${title}`);
+  obj.scriptMarkdown = asNonEmptyString(obj.scriptMarkdown, `# Script — ${title}`);
+
+  return obj;
+}
+
 /**
  * Validates raw director JSON against `EditBlueprintSchema` and strictly clamps all
  * clip trims, scene durations, transition overlaps, peak offsets, and overlay timings
@@ -448,10 +689,9 @@ export function sanitizeAndValidateBlueprint(
   input: DirectorPlanInput,
   modelId: DirectorModelId,
 ): EditBlueprint {
-  const obj = typeof raw === "object" && raw !== null ? { ...(raw as Record<string, unknown>) } : {};
-  obj.schemaVersion = "1.0.0";
-  obj.directorModel = modelId;
-  obj.fps = input.fps;
+  const rawRecord =
+    typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const obj = normalizeRawBlueprintPreParse(rawRecord, input, modelId);
 
   const parsed = EditBlueprintSchema.parse(obj);
 
@@ -599,7 +839,91 @@ export function sanitizeAndValidateBlueprint(
  * Validates a `BlueprintPatch` and filters scene/overlay overrides to IDs that exist in `blueprint`.
  */
 export function validateBlueprintPatch(raw: unknown, blueprint: EditBlueprint): BlueprintPatch {
-  const parsed = BlueprintPatchSchema.parse(raw);
+  const rec = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const normalized: Record<string, unknown> = {
+    rationale: asNonEmptyString(rec.rationale, "Visual critic repair patch"),
+  };
+
+  if (typeof rec.captionScaleMultiplier === "number" && Number.isFinite(rec.captionScaleMultiplier)) {
+    normalized.captionScaleMultiplier = round3(clamp(rec.captionScaleMultiplier, 0.6, 1.6));
+  }
+  if (
+    typeof rec.captionBottomOffsetDeltaPx === "number" &&
+    Number.isFinite(rec.captionBottomOffsetDeltaPx)
+  ) {
+    normalized.captionBottomOffsetDeltaPx = Math.round(
+      clamp(rec.captionBottomOffsetDeltaPx, -240, 240),
+    );
+  }
+  if (typeof rec.overlayScrimOpacity === "number" && Number.isFinite(rec.overlayScrimOpacity)) {
+    normalized.overlayScrimOpacity = round3(clamp(rec.overlayScrimOpacity, 0, 0.95));
+  }
+
+  if (Array.isArray(rec.sceneOverrides)) {
+    const cleanedScenes = rec.sceneOverrides
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+      .map((s) => {
+        const sceneId = asOptionalNonEmptyString(s.sceneId);
+        if (!sceneId) return null;
+        const entry: Record<string, unknown> = { sceneId };
+        if (typeof s.verticalMode === "string" && VALID_VERTICAL_MODES.has(s.verticalMode.trim())) {
+          entry.verticalMode = s.verticalMode.trim();
+        }
+        if (typeof s.focalCenterXNorm === "number" && Number.isFinite(s.focalCenterXNorm)) {
+          entry.focalCenterXNorm = round3(clamp(s.focalCenterXNorm, 0, 1));
+        }
+        if (typeof s.focalCenterYNorm === "number" && Number.isFinite(s.focalCenterYNorm)) {
+          entry.focalCenterYNorm = round3(clamp(s.focalCenterYNorm, 0, 1));
+        }
+        if (typeof s.peakPunchZoom === "number" && Number.isFinite(s.peakPunchZoom)) {
+          entry.peakPunchZoom = round3(clamp(s.peakPunchZoom, 1.0, 1.35));
+        }
+        if (typeof s.durationSec === "number" && Number.isFinite(s.durationSec)) {
+          entry.durationSec = round3(clamp(s.durationSec, 0.8, 45));
+        }
+        if (typeof s.transitionShader === "string" && VALID_SHADERS.has(s.transitionShader.trim())) {
+          entry.transitionShader = s.transitionShader.trim();
+        }
+        return entry;
+      })
+      .filter((s): s is NonNullable<typeof s> => s !== null);
+    if (cleanedScenes.length > 0) {
+      normalized.sceneOverrides = cleanedScenes;
+    }
+  }
+
+  if (Array.isArray(rec.overlayOverrides)) {
+    const cleanedOverlays = rec.overlayOverrides
+      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+      .map((o) => {
+        const id = asOptionalNonEmptyString(o.id);
+        if (!id) return null;
+        const entry: Record<string, unknown> = { id };
+        const headline = asOptionalNonEmptyString(o.headline, 120);
+        if (headline !== undefined) entry.headline = headline;
+        if (typeof o.subtext === "string") entry.subtext = o.subtext.trim().slice(0, 160);
+        if (typeof o.startInSceneSec === "number" && Number.isFinite(o.startInSceneSec)) {
+          entry.startInSceneSec = round3(Math.max(0, o.startInSceneSec));
+        }
+        if (typeof o.durationSec === "number" && Number.isFinite(o.durationSec)) {
+          entry.durationSec = round3(clamp(o.durationSec, 0.35, 30));
+        }
+        if (typeof o.position === "string" && VALID_OVERLAY_POSITIONS.has(o.position.trim())) {
+          entry.position = o.position.trim();
+        }
+        const customHtmlFragment = asOptionalNonEmptyString(o.customHtmlFragment, 8000);
+        if (customHtmlFragment !== undefined) entry.customHtmlFragment = customHtmlFragment;
+        const customCss = asOptionalNonEmptyString(o.customCss, 8000);
+        if (customCss !== undefined) entry.customCss = customCss;
+        return entry;
+      })
+      .filter((o): o is NonNullable<typeof o> => o !== null);
+    if (cleanedOverlays.length > 0) {
+      normalized.overlayOverrides = cleanedOverlays;
+    }
+  }
+
+  const parsed = BlueprintPatchSchema.parse(normalized);
   const validSceneIds = new Set(blueprint.scenes.map((s) => s.sceneId));
   const validOverlayIds = new Set(blueprint.heroOverlays.map((o) => o.id));
 
@@ -614,7 +938,34 @@ export function validateBlueprintPatch(raw: unknown, blueprint: EditBlueprint): 
  * Validates `PublishCopy` and normalizes hashtags so every tag begins with `#`.
  */
 export function validatePublishCopy(raw: unknown): PublishCopy {
-  const parsed = PublishCopySchema.parse(raw);
+  const rec = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const rawTags = Array.isArray(rec.hashtags)
+    ? rec.hashtags
+        .filter((t): t is string => typeof t === "string")
+        .map((t) => t.trim().replace(/\s+/g, "").slice(0, 60))
+        .filter((t) => t.length > 0)
+        .slice(0, 20)
+    : [];
+  const rawChapters = Array.isArray(rec.chapters)
+    ? rec.chapters
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+        .map((c, idx) => ({
+          timestampSec: round3(Math.max(0, asFiniteNumber(c.timestampSec, idx * 5))),
+          label: asNonEmptyString(c.label, `Scene ${idx + 1}`, 100),
+        }))
+    : [];
+
+  const normalized = {
+    youtubeTitle: asNonEmptyString(rec.youtubeTitle, "Gameplay Showcase", 100),
+    shortsTitle: asNonEmptyString(rec.shortsTitle, "Gameplay Highlights #Shorts", 100),
+    tiktokCaption: asNonEmptyString(rec.tiktokCaption, "Gameplay highlights.", 300),
+    description: asNonEmptyString(rec.description, "Gameplay highlight showcase.", 5000),
+    hashtags: rawTags.length > 0 ? rawTags : ["#gaming"],
+    chapters: rawChapters,
+    thumbnailHeadline: asNonEmptyString(rec.thumbnailHeadline, "HIGHLIGHTS", 60),
+  };
+
+  const parsed = PublishCopySchema.parse(normalized);
   return {
     ...parsed,
     hashtags: parsed.hashtags.map((tag) => {

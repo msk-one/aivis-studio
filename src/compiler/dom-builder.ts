@@ -788,7 +788,7 @@ export function buildCompositionDocument(
     : Math.round(clamp(safeZone.captionBottomPx + bottomDelta, 80, 240));
   const captionLeftPx = safeZone.captionLeftPx;
   const captionMaxWidthPx = safeZone.captionMaxWidthPx;
-  const emphasisScale = theme.captionStyle === "kinetic_slam" ? 1.14 : 1.1;
+  const emphasisScale = theme.captionStyle === "kinetic_slam" ? 1.06 : 1.04;
 
   const captionGroupsHtml = captionPages.map((page, idx) => {
     const fontSize = fitCaptionFontSize(page.text, captionMaxWidthPx - 56, {
@@ -887,7 +887,7 @@ export function buildCompositionDocument(
           `      if (!wordEl) return;`,
           `      var wSpan = Math.max(0.06, w.end - w.start);`,
           `      var upDur = Math.min(0.06, wSpan * 0.45);`,
-          `      var peakScale = w.emphasis ? ${emphasisScale} : 1.06;`,
+          `      var peakScale = w.emphasis ? ${emphasisScale} : 1.025;`,
           `      tl.to(wordEl, { color: ${JSON.stringify(accentBrightHex)}, scale: peakScale, duration: upDur, ease: "power2.out" }, w.start);`,
           `      tl.to(wordEl, { color: ${JSON.stringify(inkHex)}, scale: 1, duration: Math.min(0.06, wSpan * 0.45), ease: "power2.in" }, Math.max(w.start + upDur + 0.01, w.end - 0.04));`,
           `    });`,
@@ -1100,6 +1100,9 @@ export function buildCompositionDocument(
       display: inline-block;
       white-space: pre;
       transform-origin: 50% 60%;
+    }
+    .caption-word + .caption-word {
+      margin-inline-start: 0.14em;
     }
     .scene-outro .outro-backdrop {
       position: absolute;

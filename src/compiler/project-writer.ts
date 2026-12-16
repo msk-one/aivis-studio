@@ -417,16 +417,24 @@ function stageSingleFormatProject(opts: {
       let voiceDirCreated = false;
       const usedVoiceNames = new Set<string>();
 
-      for (let idx = 0; idx < media.voiceClips.length; idx++) {
-        const vc = media.voiceClips[idx]!;
+      let voiceCursorSec = 0;
+      const orderedVoice = media.voiceClips
+        .map((vc, idx) => {
+          const solved = timeline.scenes[vc.sceneIndex];
+          const rawAbsStart = round3(
+            Math.max(0, (solved ? solved.timelineStartSec : 0) + Math.max(0, vc.offsetInSceneSec)),
+          );
+          return { vc, idx, rawAbsStart };
+        })
+        .sort((a, b) => a.rawAbsStart - b.rawAbsStart || a.idx - b.idx);
+
+      for (const { vc, idx, rawAbsStart } of orderedVoice) {
         if (!vc.audioPath || !existsSync(vc.audioPath)) continue;
 
-        const solved = timeline.scenes[vc.sceneIndex];
-        const absStart = round3(
-          Math.max(0, (solved ? solved.timelineStartSec : 0) + Math.max(0, vc.offsetInSceneSec)),
-        );
+        const absStart = round3(Math.max(rawAbsStart, voiceCursorSec));
         const dur = round3(Math.min(vc.durationSec, timeline.totalDurationSec - absStart));
         if (dur < 0.05) continue;
+        voiceCursorSec = round3(absStart + dur + 0.05);
 
         if (!voiceDirCreated) {
           mkdirSync(voiceDir, { recursive: true });
@@ -565,17 +573,22 @@ export async function compileDualHyperFramesProjects(
       ? media.allWordsTimeline
       : buildFallbackTranscriptWords(timeline);
 
+  const captionMaxDurationSec =
+    timeline.outroDurationSec > 0 && timeline.outroStartSec > 1.5
+      ? round3(timeline.outroStartSec - 0.05)
+      : timeline.totalDurationSec;
+
   const captionPages9x16 = createTikTokStyleCaptions(captionWords, {
     maxWordsPerPage: 3,
     maxCharsPerPage: 20,
     minStartSec: 0.15,
-    maxDurationSec: timeline.totalDurationSec,
+    maxDurationSec: captionMaxDurationSec,
   });
   const captionPages16x9 = createTikTokStyleCaptions(captionWords, {
     maxWordsPerPage: 4,
     maxCharsPerPage: 26,
     minStartSec: 0.15,
-    maxDurationSec: timeline.totalDurationSec,
+    maxDurationSec: captionMaxDurationSec,
   });
 
   // Write editorial artifacts at runDir root.

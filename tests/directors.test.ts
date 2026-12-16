@@ -681,7 +681,8 @@ describe("FableStudioDirector (claude-fable-5-2)", () => {
     expect(req1.model).toBe(FABLE_API_MODEL);
     expect(req1.max_tokens).toBe(16384);
     expect(req1.thinking).toEqual({ type: "adaptive" });
-    expect((req1.output_config as Record<string, unknown>)?.effort).toBe("xhigh");
+    expect((req1.output_config as Record<string, unknown>)?.effort).toBe("high");
+    expect((req1.output_config as Record<string, unknown>)?.format).toBeUndefined();
     // CRITICAL: temperature, top_p, top_k MUST be omitted!
     expect(req1.temperature).toBeUndefined();
     expect(req1.top_p).toBeUndefined();
@@ -763,6 +764,97 @@ describe("FableStudioDirector (claude-fable-5-2)", () => {
     } catch (err) {
       expect(String(err)).not.toContain(leakedSecret);
     }
+  });
+
+  it("normalizes null/empty optional fields and out-of-range numeric values before Zod parsing", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const messyRaw = createSampleRawBlueprintJson({
+      directorModel: "fable-5.2",
+      voiceName: "",
+      bgmTargetBpm: 0,
+      bgmBaseVolume: 1.8,
+      theme: {
+        groundHex: "0b0",
+        surfaceHex: "bad",
+        inkHex: "#fff",
+        accentHex: "#ff4d2e",
+        accentBrightHex: "#ffb703",
+        displayFont: "Anton",
+        bodyFont: "Inter",
+        captionStyle: "pill_karaoke",
+        vignetteOpacity: 0.99,
+        grainOpacity: 0.9,
+      },
+      heroOverlays: [
+        {
+          id: "ov_01",
+          sceneIndex: 0,
+          startInSceneSec: 0,
+          durationSec: 2.5,
+          position: "top_safe",
+          eyebrow: null as unknown as string,
+          headline: "CASTLE DRAG",
+          subtext: "",
+          badgeAssetId: "",
+          customHtmlFragment: null as unknown as string,
+          customCss: "",
+          entranceAnimation: "slam",
+        },
+      ],
+    });
+
+    const mockClient: FableClientLike = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          const msgs = params.messages as Array<{ role: string }>;
+          if (msgs.length === 1) {
+            return {
+              id: "msg_norm_1",
+              content: [{ type: "text", text: JSON.stringify(messyRaw) }],
+            };
+          }
+          return {
+            id: "msg_norm_2",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  rationale: "Tighten scrim only.",
+                  captionScaleMultiplier: null,
+                  captionBottomOffsetDeltaPx: null,
+                  overlayScrimOpacity: 0.99,
+                  sceneOverrides: null,
+                  overlayOverrides: [{ id: "ov_01", headline: "", subtext: null, durationSec: 2.0 }],
+                }),
+              },
+            ],
+          };
+        }),
+      },
+    };
+
+    const director = new FableStudioDirector({ client: mockClient });
+    const bp = await director.planEdit(input);
+    expect(bp.voiceName).toBe("River");
+    expect(bp.bgmTargetBpm).toBe(60);
+    expect(bp.bgmBaseVolume).toBe(1);
+    expect(bp.theme.groundHex).toBe("#00bb00");
+    expect(bp.theme.inkHex).toBe("#ffffff");
+    expect(bp.theme.vignetteOpacity).toBe(0.85);
+    expect(bp.theme.grainOpacity).toBe(0.35);
+    expect(bp.heroOverlays[0]?.eyebrow).toBeUndefined();
+    expect(bp.heroOverlays[0]?.badgeAssetId).toBeUndefined();
+
+    const patch = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...createFixtureQaInputs(),
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(patch.overlayScrimOpacity).toBe(0.95);
+    expect(patch.captionScaleMultiplier).toBeUndefined();
+    expect(patch.overlayOverrides?.[0]?.headline).toBeUndefined();
   });
 });
 

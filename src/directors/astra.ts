@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import OpenAI from "openai";
 import { redactSecrets } from "../security.js";
 import type {
@@ -36,6 +38,68 @@ import {
 } from "./types.js";
 
 export const ASTRA_API_MODEL = "gpt-6.3-astra" as const;
+const execFileAsync = promisify(execFile);
+const ASTRA_PROXY_SIZE_THRESHOLD_BYTES = 15 * 1024 * 1024;
+
+/**
+ * For large CQ-18 master clips (> 15 MB), transcodes a fast lightweight 480p@15fps analysis proxy
+ * before uploading to OpenAI Files API so video_read stays fast while HyperFrames still renders
+ * from the untouched full-resolution Stage 1 masters.
+ */
+async function prepareAstraUploadVideoPath(
+  clipPath: string,
+  clipId: string,
+  workDir: string,
+): Promise<string> {
+  try {
+    const stat = fs.statSync(clipPath);
+    if (stat.size <= ASTRA_PROXY_SIZE_THRESHOLD_BYTES) {
+      return clipPath;
+    }
+
+    const prepDir = path.join(workDir, "media_prep");
+    fs.mkdirSync(prepDir, { recursive: true });
+    const safeId = clipId.replace(/[^a-zA-Z0-9_-]+/g, "_") || "clip";
+    const proxyPath = path.join(prepDir, `${safeId}_astra_proxy.mp4`);
+    if (fs.existsSync(proxyPath) && fs.statSync(proxyPath).size > 0) {
+      return proxyPath;
+    }
+
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-i",
+        clipPath,
+        "-vf",
+        "scale=-2:480",
+        "-r",
+        "15",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "30",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-movflags",
+        "+faststart",
+        proxyPath,
+      ],
+      { timeout: 90_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+    );
+
+    if (fs.existsSync(proxyPath) && fs.statSync(proxyPath).size > 0) {
+      return proxyPath;
+    }
+    return clipPath;
+  } catch {
+    return clipPath;
+  }
+}
 
 export interface AstraResponseOutputItem {
   type?: string;
@@ -175,7 +239,12 @@ export class AstraStudioDirector implements StudioDirector {
           const clipPath = input.resolvedClipPaths[clip.clip_id];
           if (!clipPath || !fs.existsSync(clipPath)) continue;
 
-          const fileStream = fs.createReadStream(clipPath);
+          const uploadPath = await prepareAstraUploadVideoPath(
+            clipPath,
+            clip.clip_id,
+            input.workDir,
+          );
+          const fileStream = fs.createReadStream(uploadPath);
           fileStream.on("error", () => {
             // Prevent unhandled 'error' events if the stream is destroyed early.
           });

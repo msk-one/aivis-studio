@@ -181,7 +181,7 @@ export async function synthesizeMediaBundle(
   const allWordsTimeline: WordTimestamp[] = [];
 
   if (blueprint.useVoiceover && blueprint.voiceoverSegments.length > 0) {
-    voiceClips = await synthesizeAllVoiceSegments({
+    const rawVoiceClips = await synthesizeAllVoiceSegments({
       segments: blueprint.voiceoverSegments,
       outputDir: voiceDir,
       config,
@@ -190,14 +190,44 @@ export async function synthesizeMediaBundle(
       credentialsPath: input.credentialsPath,
     });
 
-    for (const vc of voiceClips) {
+    // Schedule voiceover clips monotonically on Lane 4 so spoken lines never overlap each other
+    // or start on top of the Outro CTA card.
+    const sortedVoiceClips = [...rawVoiceClips].sort((a, b) => {
+      const aStart = (sceneByIndex.get(a.sceneIndex)?.timelineStartSec ?? 0) + Math.max(0, a.offsetInSceneSec);
+      const bStart = (sceneByIndex.get(b.sceneIndex)?.timelineStartSec ?? 0) + Math.max(0, b.offsetInSceneSec);
+      return aStart - bStart;
+    });
+
+    const maxVoiceWindowEnd =
+      outroDur > 0 && maxSceneEnd > 1.0 ? maxSceneEnd : totalDurationSec;
+    const minVoiceGapSec = 0.12;
+    let voiceCursorSec = 0;
+
+    for (const vc of sortedVoiceClips) {
       const sceneStart = sceneByIndex.get(vc.sceneIndex)?.timelineStartSec ?? 0;
-      const globalOffset = Math.max(0, sceneStart + vc.offsetInSceneSec);
+      const desiredStart = Math.max(0, sceneStart + Math.max(0, vc.offsetInSceneSec));
+      const effectiveStart = Number(Math.max(desiredStart, voiceCursorSec).toFixed(3));
+      if (effectiveStart >= maxVoiceWindowEnd - 0.25) {
+        continue;
+      }
+
+      const adjustedClip: SynthesizedVoiceClip = {
+        ...vc,
+        offsetInSceneSec: Number((effectiveStart - sceneStart).toFixed(3)),
+      };
+      voiceClips.push(adjustedClip);
+      voiceCursorSec = Number((effectiveStart + vc.durationSec + minVoiceGapSec).toFixed(3));
+
       for (const w of vc.words) {
+        const wStart = Number((w.startSec + effectiveStart).toFixed(4));
+        const wEnd = Number(
+          Math.min(maxVoiceWindowEnd - 0.02, Math.max(wStart + 0.02, w.endSec + effectiveStart)).toFixed(4),
+        );
+        if (wStart >= maxVoiceWindowEnd - 0.08) continue;
         allWordsTimeline.push({
           ...w,
-          startSec: Number((w.startSec + globalOffset).toFixed(4)),
-          endSec: Number((w.endSec + globalOffset).toFixed(4)),
+          startSec: wStart,
+          endSec: wEnd,
         });
       }
     }
