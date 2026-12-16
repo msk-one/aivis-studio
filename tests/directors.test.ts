@@ -1,0 +1,801 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadValidatedManifestBundle } from "../src/aivis/bridge.js";
+import { loadStudioConfig } from "../src/config.js";
+import {
+  ASTRA_API_MODEL,
+  CARBON_API_MODEL,
+  FABLE_API_MODEL,
+  FableStudioDirector,
+  createStudioDirector,
+  prepareClipMediaPreps,
+  type AstraClientLike,
+  type CarbonClientLike,
+  type FableClientLike,
+} from "../src/directors/index.js";
+import type {
+  CriticEvaluation,
+  DirectorPlanInput,
+  EditBlueprint,
+  HyperFramesCheckResult,
+  HyperFramesLintResult,
+  Stage1Manifest,
+} from "../src/types/core.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+// 1x1 transparent PNG bytes for fixture filmstrips and QA snapshots
+const TINY_PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function createFixturePlanInput(): { input: DirectorPlanInput; snapshotPath: string } {
+  const workDir = makeTempDir("aivis-director-test-");
+  const clip1Path = path.join(workDir, "clip_001.mp4");
+  const clip2Path = path.join(workDir, "clip_002.mp4");
+  const strip1Path = path.join(workDir, "clip_001_filmstrip.png");
+  const strip2Path = path.join(workDir, "clip_002_filmstrip.png");
+  const snapshotPath = path.join(workDir, "qa_contact_sheet.png");
+
+  fs.writeFileSync(clip1Path, Buffer.from("fake-mp4-clip-1"));
+  fs.writeFileSync(clip2Path, Buffer.from("fake-mp4-clip-2"));
+  fs.writeFileSync(strip1Path, TINY_PNG_BYTES);
+  fs.writeFileSync(strip2Path, TINY_PNG_BYTES);
+  fs.writeFileSync(snapshotPath, TINY_PNG_BYTES);
+
+  const manifest: Stage1Manifest = {
+    schema_version: "1.0.0",
+    run_id: "run_fixture",
+    created_at_utc: "2026-12-16T00:00:00Z",
+    drive_root_folder_id: "folder_123",
+    scenario_prompt: "High-retention viral gaming showcase",
+    deep_scan_used: false,
+    total_source_videos: 2,
+    all_videos_verified_100_percent: true,
+    clips: [
+      {
+        clip_id: "clip_001",
+        rank: 1,
+        source_file_id: "file_1",
+        source_filename: "oblivion_1.mp4",
+        source_subfolder: "Broman",
+        source_relative_path: "Broman/oblivion_1.mp4",
+        detected_game_title: "Oblivion Remastered",
+        clip_relpath: "clip_001.mp4",
+        source_cut_start_sec: 10,
+        source_action_start_sec: 10.5,
+        source_peak_sec: 13.5,
+        source_action_end_sec: 17.5,
+        source_cut_end_sec: 18,
+        clip_duration_sec: 8.0,
+        handle_pre_sec: 0.5,
+        handle_post_sec: 0.5,
+        in_clip_action_start_sec: 0.5,
+        in_clip_peak_sec: 3.5,
+        in_clip_action_end_sec: 7.5,
+        headline: "Box-Selecting an Entire Castle",
+        visual_description: "Aerial reveal of moving a 29-piece castle",
+        scenario_fit_rationale: "Instant visual hook",
+        editorial_hook_tags: ["creative_build", "dramatic_reveal"],
+        pacing_curve: "Fast ascent into big reveal",
+        transcript: [],
+        notable_sound_cues: ["Keyboard taps"],
+        continuity_tags: { game_title: "Oblivion Remastered" },
+        focal_region_9x16: {
+          center_x_norm: 0.62,
+          center_y_norm: 0.5,
+          recommended_crop_width_norm: 0.54,
+          has_facecam: false,
+          facecam_box_norm: null,
+          critical_hud_notes: "Left sidebar visible",
+          reframing_advice: "Crop right-of-center",
+        },
+        audio_tracks: [
+          { track_order: 0, inferred_role: "mixed", codec: "aac", channels: 2, stem_relpath: null },
+        ],
+        scores: {
+          composite_score: 84,
+          scenario_relevance: 88,
+          virality_potential: 82,
+          hook_strength_first_2s: 85,
+          visual_clarity: 86,
+          audio_reaction_energy: 40,
+          mean_confidence: 0.85,
+        },
+        source_verified_complete: true,
+      },
+      {
+        clip_id: "clip_002",
+        rank: 2,
+        source_file_id: "file_2",
+        source_filename: "oblivion_2.mp4",
+        source_subfolder: "Strife",
+        source_relative_path: "Strife/oblivion_2.mp4",
+        detected_game_title: "Oblivion Remastered",
+        clip_relpath: "clip_002.mp4",
+        source_cut_start_sec: 1,
+        source_action_start_sec: 1.5,
+        source_peak_sec: 7.0,
+        source_action_end_sec: 11.5,
+        source_cut_end_sec: 12.0,
+        clip_duration_sec: 11.0,
+        handle_pre_sec: 0.5,
+        handle_post_sec: 0.5,
+        in_clip_action_start_sec: 0.5,
+        in_clip_peak_sec: 6.0,
+        in_clip_action_end_sec: 10.5,
+        headline: "Volcanic Spire Ignition",
+        visual_description: "Magma spire ignites in twilight",
+        scenario_fit_rationale: "Dramatic payoff",
+        editorial_hook_tags: ["cinematic_moment"],
+        pacing_curve: "Smooth buildup to ignition",
+        transcript: [],
+        notable_sound_cues: ["Orchestral swell"],
+        continuity_tags: { game_title: "Oblivion Remastered" },
+        focal_region_9x16: {
+          center_x_norm: 0.53,
+          center_y_norm: 0.48,
+          recommended_crop_width_norm: 0.35,
+          has_facecam: false,
+          facecam_box_norm: null,
+          critical_hud_notes: "Top compass",
+          reframing_advice: "Center crop",
+        },
+        audio_tracks: [
+          { track_order: 0, inferred_role: "mixed", codec: "aac", channels: 2, stem_relpath: null },
+        ],
+        scores: {
+          composite_score: 79,
+          scenario_relevance: 85,
+          virality_potential: 76,
+          hook_strength_first_2s: 78,
+          visual_clarity: 84,
+          audio_reaction_energy: 35,
+          mean_confidence: 0.82,
+        },
+        source_verified_complete: true,
+      },
+    ],
+  };
+
+  const input: DirectorPlanInput = {
+    scenarioPrompt: "High-retention viral gaming showcase",
+    manifest,
+    resolvedClipPaths: {
+      clip_001: clip1Path,
+      clip_002: clip2Path,
+    },
+    clipPreps: [
+      {
+        clipId: "clip_001",
+        clipPath: clip1Path,
+        durationSec: 8.0,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        hasAudio: true,
+        filmstripPath: strip1Path,
+        rmsEnvelopeSummary: "audio=present mean=-21.0dB peak=-3.2dB active_windows=0.0-7.8s",
+      },
+      {
+        clipId: "clip_002",
+        clipPath: clip2Path,
+        durationSec: 11.0,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        hasAudio: true,
+        filmstripPath: strip2Path,
+        rmsEnvelopeSummary: "audio=present mean=-19.4dB peak=-2.0dB active_windows=0.2-10.8s",
+      },
+    ],
+    maxClips: 6,
+    targetDurationSec: 32,
+    fps: 60,
+    workDir,
+  };
+
+  return { input, snapshotPath };
+}
+
+function createSampleRawBlueprintJson(overrides: Partial<EditBlueprint> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: "1.0.0",
+    title: "Castle Lift to Magma Spire",
+    hookOneLiner: "Watch an entire fortress move across the sky.",
+    narrativeGoal: "Fast-paced viral sandbox showcase.",
+    directorModel: "gemini-4-carbon",
+    fps: 60,
+    targetDurationSec: 32,
+    theme: {
+      groundHex: "#0b0d13",
+      surfaceHex: "#151a26",
+      inkHex: "#f8fafc",
+      accentHex: "#ff4d2e",
+      accentBrightHex: "#ffb703",
+      displayFont: "Anton",
+      bodyFont: "Inter",
+      captionStyle: "pill_karaoke",
+      vignetteOpacity: 0.25,
+      grainOpacity: 0.05,
+    },
+    useVoiceover: true,
+    voiceName: "Kore",
+    useBgm: true,
+    bgmPrompt: "Cinematic synth trap with punchy sub bass",
+    bgmTargetBpm: 136,
+    bgmBaseVolume: 0.22,
+    useGraphicOverlays: false,
+    scenes: [
+      {
+        sceneId: "scene_01",
+        clipId: "clip_001",
+        trimStartSec: 0.5,
+        // Intentionally overlong (20s > 7.5s available) to verify clamping!
+        durationSec: 20.0,
+        playbackRate: 1.0,
+        peakOffsetInSceneSec: 12.0,
+        beatLabel: "Castle Slide Hook",
+        // Intentionally invalid facecam_split on non-facecam clip to verify fallback to focal_crop!
+        verticalMode: "facecam_split",
+        focalCenterXNorm: 0.62,
+        focalCenterYNorm: 0.5,
+        peakPunchZoom: 1.12,
+        gameplayVolume: 0.85,
+        transitionOut: {
+          shader: "whip-pan",
+          durationSec: 0.45,
+          sfx: "whoosh_fast",
+        },
+        peakSfx: "impact_sub_drop",
+      },
+      {
+        sceneId: "scene_02",
+        clipId: "clip_002",
+        trimStartSec: 0.5,
+        durationSec: 6.0,
+        playbackRate: 1.0,
+        peakOffsetInSceneSec: 4.0,
+        beatLabel: "Volcanic Spire Payoff",
+        verticalMode: "focal_crop",
+        focalCenterXNorm: 0.53,
+        focalCenterYNorm: 0.48,
+        peakPunchZoom: 1.1,
+        gameplayVolume: 0.9,
+        // Final scene intentionally set to non-"none" to verify sanitizer forces "none"!
+        transitionOut: {
+          shader: "glitch",
+          durationSec: 0.5,
+          sfx: "glitch_burst",
+        },
+        peakSfx: "ui_pop",
+      },
+    ],
+    voiceoverSegments: [
+      {
+        id: "vo_01",
+        sceneIndex: 0,
+        offsetInSceneSec: 0.1,
+        text: "He just moved an entire castle in one drag.",
+        stylePrompt: "Hype creator narration",
+        voiceName: "Kore",
+      },
+    ],
+    heroOverlays: [
+      {
+        id: "ov_01",
+        sceneIndex: 0,
+        startInSceneSec: 0.0,
+        durationSec: 2.5,
+        position: "top_safe",
+        eyebrow: "SANDBOX",
+        headline: "29-PIECE CASTLE MOVED",
+        entranceAnimation: "slam",
+      },
+    ],
+    graphicBadges: [],
+    outroCta: {
+      headline: "FOLLOW FOR MORE",
+      subtext: "Drop your wildest build below",
+      durationSec: 2.0,
+    },
+    briefMarkdown: "# Brief\nHook fast with the castle drag.",
+    storyboardMarkdown: "# Storyboard\n1. Castle drag 2. Spire ignition.",
+    scriptMarkdown: "# Script\nHe just moved an entire castle.",
+    ...overrides,
+  };
+}
+
+function createFixtureQaInputs(): {
+  lintResult: HyperFramesLintResult;
+  checkResult: HyperFramesCheckResult;
+  criticEval: CriticEvaluation;
+} {
+  return {
+    lintResult: {
+      passed: true,
+      errorCount: 0,
+      warningCount: 1,
+      infoCount: 0,
+      findings: [{ rule: "headline-contrast", severity: "warning", message: "Add scrim behind top text" }],
+      rawOutput: "1 warning",
+    },
+    checkResult: {
+      passed: true,
+      errorCount: 0,
+      warningCount: 0,
+      findings: [],
+      rawOutput: "ok",
+    },
+    criticEval: {
+      format: "9x16",
+      passed: false,
+      scores: {
+        hookVisualImpact: 86,
+        typographyLegibilityAndContrast: 70,
+        safeZoneCompliance: 72,
+        focalFramingAccuracy: 84,
+        visualAestheticCohesion: 85,
+        artifactAndClippingFree: 90,
+        compositeScore: 80.2,
+        meanConfidence: 0.88,
+      },
+      failingCriteria: ["typographyLegibilityAndContrast", "safeZoneCompliance"],
+      notes: ["Headline collides near top rail; add darker scrim."],
+      contactSheetPath: "sheet.png",
+      framePaths: ["f0.png"],
+    },
+  };
+}
+
+describe("CarbonStudioDirector (gemini-4-carbon)", () => {
+  it("uses interactions.create with thinking_level=high, polls/cleans uploaded files, clamps timings, and patches", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const calls: Array<Record<string, unknown>> = [];
+
+    const mockClient: CarbonClientLike = {
+      interactions: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          calls.push(params);
+          if (calls.length === 1) {
+            return {
+              id: "int_001",
+              outputs: [{ type: "text", text: JSON.stringify(createSampleRawBlueprintJson()) }],
+            };
+          }
+          if (calls.length === 2) {
+            return {
+              id: "int_002",
+              outputs: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    rationale: "Increase scrim and move headline cleanly into center_safe.",
+                    overlayScrimOpacity: 0.55,
+                    sceneOverrides: [
+                      { sceneId: "scene_01", verticalMode: "cinema_hud_card" },
+                      { sceneId: "nonexistent_scene", verticalMode: "focal_crop" },
+                    ],
+                    overlayOverrides: [{ id: "ov_01", position: "center_safe" }],
+                  }),
+                },
+              ],
+            };
+          }
+          return {
+            id: "int_003",
+            outputs: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  youtubeTitle: "He Moved an Entire Castle in One Click!",
+                  shortsTitle: "Wait For The Castle Drag",
+                  tiktokCaption: "Would you build this fortress?",
+                  description: "Full sandbox highlight edit.",
+                  hashtags: ["gaming", "#oblivion"],
+                  chapters: [{ timestampSec: 0, label: "Castle Hook" }],
+                  thumbnailHeadline: "MOVED A CASTLE",
+                }),
+              },
+            ],
+          };
+        }),
+      },
+      files: {
+        upload: vi.fn(async () => ({
+          name: "files/clip_001",
+          uri: "https://generativelanguage.googleapis.com/v1beta/files/clip_001",
+          state: "PROCESSING",
+        })),
+        get: vi.fn(async () => ({
+          name: "files/clip_001",
+          uri: "https://generativelanguage.googleapis.com/v1beta/files/clip_001",
+          state: "ACTIVE",
+        })),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+
+    const config = loadStudioConfig({ directorModel: "gemini-4-carbon" });
+    const director = createStudioDirector(config, {
+      carbonClient: mockClient,
+      uploadClips: true,
+      maxUploadedClips: 1,
+      filePollIntervalMs: 10,
+    });
+
+    const bp = await director.planEdit(input);
+
+    expect(director.modelId).toBe("gemini-4-carbon");
+    expect(calls[0]?.model).toBe(CARBON_API_MODEL);
+    expect((calls[0]?.generation_config as Record<string, unknown>)?.thinking_level).toBe("high");
+    expect((calls[0]?.generation_config as Record<string, unknown>)?.thinking_level).not.toBe("xhigh");
+    expect((calls[0]?.response_format as Record<string, unknown>)?.mime_type).toBe("application/json");
+    expect(mockClient.files.upload).toHaveBeenCalledTimes(1);
+    expect(mockClient.files.get).toHaveBeenCalledTimes(1);
+    expect(mockClient.files.delete).toHaveBeenCalledTimes(1);
+
+    // Timing & framing sanitization verified!
+    expect(bp.scenes[0]?.durationSec).toBeLessThanOrEqual(7.5);
+    expect(bp.scenes[0]?.peakOffsetInSceneSec).toBeLessThan(bp.scenes[0]!.durationSec);
+    expect(bp.scenes[0]?.verticalMode).toBe("focal_crop");
+    expect(bp.scenes[1]?.transitionOut.shader).toBe("none");
+    expect(bp.scenes[1]?.transitionOut.durationSec).toBe(0);
+
+    const qa = createFixtureQaInputs();
+    const patch = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(calls[1]?.previous_interaction_id).toBe("int_001");
+    expect(patch.sceneOverrides).toHaveLength(1);
+    expect(patch.sceneOverrides?.[0]?.sceneId).toBe("scene_01");
+
+    const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(copy.hashtags).toEqual(["#gaming", "#oblivion"]);
+  });
+});
+
+describe("AstraStudioDirector (gpt-6.3-astra)", () => {
+  it("uses responses.create with server video_read tool, uploads user_data videos, attaches input_video_reference & cleans up", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const calls: Array<Record<string, unknown>> = [];
+
+    const mockClient: AstraClientLike = {
+      responses: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          calls.push(params);
+          if (calls.length === 1) {
+            return {
+              id: "resp_001",
+              output_text: JSON.stringify(createSampleRawBlueprintJson({ directorModel: "astra-6.3" })),
+            };
+          }
+          if (calls.length === 2) {
+            return {
+              id: "resp_002",
+              output_text: JSON.stringify({
+                rationale: "Tighten caption scale and raise bottom margin.",
+                captionScaleMultiplier: 0.92,
+                captionBottomOffsetDeltaPx: -36,
+              }),
+            };
+          }
+          return {
+            id: "resp_003",
+            output_text: JSON.stringify({
+              youtubeTitle: "Castle Moving Glitch or Genius?",
+              shortsTitle: "Castle Moved Instantly",
+              tiktokCaption: "Watch till the spire ignites!",
+              description: "Oblivion Remastered highlights.",
+              hashtags: ["#oblivion", "#shorts"],
+              chapters: [{ timestampSec: 0, label: "Opening Hook" }],
+              thumbnailHeadline: "CASTLE MOVED",
+            }),
+          };
+        }),
+      },
+      files: {
+        create: vi.fn(async () => ({ id: "file_astra_001" })),
+        delete: vi.fn(async () => ({ deleted: true })),
+      },
+    };
+
+    const config = loadStudioConfig({ directorModel: "astra-6.3" });
+    const director = createStudioDirector(config, {
+      astraClient: mockClient,
+      uploadClips: true,
+      maxUploadedClips: 1,
+    });
+
+    const bp = await director.planEdit(input);
+
+    expect(director.modelId).toBe("astra-6.3");
+    expect(bp.directorModel).toBe("astra-6.3");
+    expect(calls[0]?.model).toBe(ASTRA_API_MODEL);
+    expect(calls[0]?.tools).toEqual([{ type: "video_read", execution: "server" }]);
+    expect(calls[0]?.reasoning).toEqual({ effort: "high" });
+    expect(mockClient.files.create).toHaveBeenCalledTimes(1);
+    expect(mockClient.files.delete).toHaveBeenCalledWith("file_astra_001");
+
+    const userMsg = (calls[0]?.input as Array<{ content: Array<Record<string, unknown>> }>)[0]!;
+    expect(
+      userMsg.content.some(
+        (b) => b.type === "input_video_reference" && b.execution === "server" && b.file_id === "file_astra_001",
+      ),
+    ).toBe(true);
+    expect(userMsg.content.some((b) => b.type === "input_image")).toBe(true);
+
+    const qa = createFixtureQaInputs();
+    const patch = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(calls[1]?.previous_response_id).toBe("resp_001");
+    expect(patch.captionScaleMultiplier).toBe(0.92);
+
+    const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(copy.youtubeTitle).toContain("Castle");
+  });
+});
+
+describe("FableStudioDirector (claude-fable-5-2)", () => {
+  it("omits temperature/top_p/top_k, uses adaptive thinking + xhigh effort, and preserves thinking blocks verbatim across 2 repair turns", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const capturedRequests: Array<Record<string, unknown>> = [];
+
+    const turn1Thinking = {
+      type: "thinking",
+      thinking: "Analyzing 5-frame filmstrips and RMS audio envelopes for scene ordering...",
+      signature: "sig_turn_1_opaque_abc123",
+    };
+    const turn1Redacted = {
+      type: "redacted_thinking",
+      data: "opaque_encrypted_blob_turn_1",
+    };
+
+    const turn2Thinking = {
+      type: "thinking",
+      thinking: "Inspecting QA contact sheet iter 1: top headline needs contrast scrim...",
+      signature: "sig_turn_2_opaque_def456",
+    };
+
+    const turn3Thinking = {
+      type: "thinking",
+      thinking: "Inspecting QA contact sheet iter 2: shifting caption offset safely...",
+      signature: "sig_turn_3_opaque_ghi789",
+    };
+
+    const mockClient: FableClientLike = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          // Deep snapshot request at call time to prove zero mutation
+          capturedRequests.push(JSON.parse(JSON.stringify(params)));
+
+          if (capturedRequests.length === 1) {
+            return {
+              id: "msg_1",
+              content: [
+                turn1Thinking,
+                turn1Redacted,
+                {
+                  type: "text",
+                  text: JSON.stringify(createSampleRawBlueprintJson({ directorModel: "fable-5.2" })),
+                },
+              ],
+            };
+          }
+          if (capturedRequests.length === 2) {
+            return {
+              id: "msg_2",
+              content: [
+                turn2Thinking,
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    rationale: "Iter 1: add scrim behind top headline.",
+                    overlayScrimOpacity: 0.52,
+                  }),
+                },
+              ],
+            };
+          }
+          if (capturedRequests.length === 3) {
+            return {
+              id: "msg_3",
+              content: [
+                turn3Thinking,
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    rationale: "Iter 2: shift caption higher out of TikTok bottom bar.",
+                    captionBottomOffsetDeltaPx: -48,
+                  }),
+                },
+              ],
+            };
+          }
+          return {
+            id: "msg_4",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  youtubeTitle: "He Dragged an Entire Castle!",
+                  shortsTitle: "Watch This Castle Move",
+                  tiktokCaption: "Best sandbox edit ever.",
+                  description: "Oblivion Remastered montage.",
+                  hashtags: ["#gaming", "#oblivionremastered"],
+                  chapters: [{ timestampSec: 0, label: "Hook" }],
+                  thumbnailHeadline: "CASTLE DRAG",
+                }),
+              },
+            ],
+          };
+        }),
+      },
+    };
+
+    const config = loadStudioConfig({ directorModel: "fable-5.2" });
+    const director = createStudioDirector(config, { fableClient: mockClient });
+    expect(director).toBeInstanceOf(FableStudioDirector);
+
+    // Turn 1: planEdit
+    const bp = await director.planEdit(input);
+    expect(bp.directorModel).toBe("fable-5.2");
+
+    const req1 = capturedRequests[0]!;
+    expect(req1.model).toBe(FABLE_API_MODEL);
+    expect(req1.max_tokens).toBe(16384);
+    expect(req1.thinking).toEqual({ type: "adaptive" });
+    expect((req1.output_config as Record<string, unknown>)?.effort).toBe("xhigh");
+    // CRITICAL: temperature, top_p, top_k MUST be omitted!
+    expect(req1.temperature).toBeUndefined();
+    expect(req1.top_p).toBeUndefined();
+    expect(req1.top_k).toBeUndefined();
+
+    const req1Msgs = req1.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(req1Msgs).toHaveLength(1);
+    expect(req1Msgs[0]?.content.some((b) => b.type === "image")).toBe(true);
+
+    const qa = createFixtureQaInputs();
+
+    // Turn 2: Repair iteration 1
+    const patch1 = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(patch1.overlayScrimOpacity).toBe(0.52);
+
+    const req2Msgs = capturedRequests[1]!.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    expect(req2Msgs).toHaveLength(3); // [user_0, assistant_0, user_1]
+    expect(req2Msgs[1]?.role).toBe("assistant");
+    // Exact verbatim preservation of thinking & redacted_thinking blocks!
+    expect(req2Msgs[1]?.content[0]).toEqual(turn1Thinking);
+    expect(req2Msgs[1]?.content[1]).toEqual(turn1Redacted);
+
+    // Turn 3: Repair iteration 2
+    const patch2 = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 2,
+    });
+    expect(patch2.captionBottomOffsetDeltaPx).toBe(-48);
+
+    const req3Msgs = capturedRequests[2]!.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    expect(req3Msgs).toHaveLength(5); // [user_0, assistant_0, user_1, assistant_1, user_2]
+    // Prefix [0..2] MUST remain byte-identical to req2Msgs!
+    expect(req3Msgs.slice(0, 3)).toEqual(req2Msgs);
+    // Assistant turn 1 thinking block preserved verbatim!
+    expect(req3Msgs[3]?.role).toBe("assistant");
+    expect(req3Msgs[3]?.content[0]).toEqual(turn2Thinking);
+
+    // Final history contains 6 immutable messages (3 turns * 2)
+    expect((director as FableStudioDirector).getConversationHistory()).toHaveLength(6);
+
+    const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(copy.thumbnailHeadline).toBe("CASTLE DRAG");
+  });
+
+  it("redacts API keys if an underlying SDK call throws an error containing the secret", async () => {
+    const { input } = createFixturePlanInput();
+    const leakedSecret = "sk-ant-secretkey1234567890abcdef";
+    const failingClient: FableClientLike = {
+      messages: {
+        create: vi.fn(async () => {
+          throw new Error(`HTTP 401 unauthorized for key ${leakedSecret}`);
+        }),
+      },
+    };
+
+    const director = new FableStudioDirector({
+      apiKey: leakedSecret,
+      client: failingClient,
+    });
+
+    await expect(director.planEdit(input)).rejects.toThrow(/REDACTED/);
+    try {
+      await director.planEdit(input);
+    } catch (err) {
+      expect(String(err)).not.toContain(leakedSecret);
+    }
+  });
+});
+
+describe("Factory validation & media-prep integration", () => {
+  it("throws when required provider API key is missing and no mock client is passed", () => {
+    expect(() =>
+      createStudioDirector(
+        loadStudioConfig({ directorModel: "gemini-4-carbon", geminiApiKey: "" }),
+      ),
+    ).toThrow(/GEMINI_API_KEY/);
+    expect(() =>
+      createStudioDirector(loadStudioConfig({ directorModel: "astra-6.3", openaiApiKey: "" })),
+    ).toThrow(/OPENAI_API_KEY/);
+    expect(() =>
+      createStudioDirector(loadStudioConfig({ directorModel: "fable-5.2", anthropicApiKey: "" })),
+    ).toThrow(/ANTHROPIC_API_KEY/);
+  });
+
+  it("extracts a real 5-frame filmstrip PNG and RMS summary from a real Stage 1 clip when present locally", async () => {
+    const manifestPath =
+      process.env.AIVIS_TEST_MANIFEST ??
+      path.resolve(process.cwd(), "..", "aivis", "runs", "run_20261215_170507_07c596", "manifest.json");
+    if (!fs.existsSync(manifestPath)) {
+      return;
+    }
+
+    const bundle = loadValidatedManifestBundle(manifestPath);
+    const firstClip = bundle.manifest.clips[0]!;
+    const workDir = makeTempDir("aivis-mediaprep-real-");
+
+    const preps = await prepareClipMediaPreps(bundle, workDir, [firstClip.clip_id]);
+    expect(preps).toHaveLength(1);
+
+    const prep = preps[0]!;
+    expect(prep.clipId).toBe(firstClip.clip_id);
+    expect(prep.width).toBeGreaterThan(0);
+    expect(prep.height).toBeGreaterThan(0);
+    expect(prep.durationSec).toBeGreaterThan(0);
+    expect(fs.existsSync(prep.filmstripPath)).toBe(true);
+    // Verify valid PNG magic header
+    const header = fs.readFileSync(prep.filmstripPath).subarray(0, 8);
+    expect(header.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    expect(prep.rmsEnvelopeSummary).toMatch(/^audio=/);
+  });
+});

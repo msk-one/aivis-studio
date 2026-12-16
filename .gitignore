@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.env
+*.env
+!.env.example
+runs/
+renders/
+.cache/
+.tools/
+*.log
+.DS_Store
+Thumbs.db

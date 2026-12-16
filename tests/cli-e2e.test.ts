@@ -1,0 +1,439 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildCliProgram } from "../src/cli.js";
+import { loadStudioConfig } from "../src/config.js";
+import type { DecisionClientLike } from "../src/critic/index.js";
+import type { OssHyperFramesRunner } from "../src/hyperframes/index.js";
+import {
+  runDoctor,
+  runProduce,
+  scrubErrorMessage,
+} from "../src/orchestrator.js";
+import type {
+  BlueprintPatch,
+  EditBlueprint,
+  PublishCopy,
+  Stage1Manifest,
+  StudioConfig,
+  StudioDirector,
+} from "../src/types/core.js";
+
+const execFileAsync = promisify(execFile);
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+
+async function generateSyntheticMp4(
+  outputPath: string,
+  width: number,
+  height: number,
+  durationSec: number,
+  volumeDb = -24,
+): Promise<void> {
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      `testsrc2=size=${width}x${height}:rate=30:duration=${durationSec}`,
+      "-f",
+      "lavfi",
+      "-i",
+      `sine=frequency=440:sample_rate=48000:duration=${durationSec}`,
+      "-af",
+      `volume=${volumeDb}dB`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "128k",
+      outputPath,
+    ],
+    { windowsHide: true },
+  );
+}
+
+describe("CLI & End-to-End Orchestrator", () => {
+  let tmpDir: string;
+  let manifestPath: string;
+  let runOutDir: string;
+  let pngFixturePath: string;
+
+  beforeAll(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "aivis-cli-e2e-"));
+    const bundleDir = path.join(tmpDir, "stage1_bundle");
+    const clipsDir = path.join(bundleDir, "clips");
+    runOutDir = path.join(tmpDir, "run_output");
+    await mkdir(clipsDir, { recursive: true });
+
+    const clipPath = path.join(clipsDir, "clip_01.mp4");
+    await generateSyntheticMp4(clipPath, 640, 360, 5, -20);
+
+    pngFixturePath = path.join(tmpDir, "snap.png");
+    await writeFile(pngFixturePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+
+    const manifest: Stage1Manifest = {
+      schema_version: "1.0.0",
+      run_id: "stage1-e2e-001",
+      created_at_utc: "2026-01-01T00:00:00Z",
+      drive_root_folder_id: "local-synthetic",
+      scenario_prompt: "Ranked clutch montage",
+      deep_scan_used: false,
+      total_source_videos: 1,
+      all_videos_verified_100_percent: true,
+      clips: [
+        {
+          clip_id: "clip_01",
+          rank: 1,
+          source_file_id: "file-1",
+          source_filename: "match_01.mp4",
+          source_subfolder: "",
+          source_relative_path: "clips/clip_01.mp4",
+          detected_game_title: "Cyber Arena",
+          clip_relpath: "clips/clip_01.mp4",
+          source_cut_start_sec: 0,
+          source_action_start_sec: 0.5,
+          source_peak_sec: 2.5,
+          source_action_end_sec: 4.5,
+          source_cut_end_sec: 5.0,
+          clip_duration_sec: 5.0,
+          handle_pre_sec: 0.5,
+          handle_post_sec: 0.5,
+          in_clip_action_start_sec: 0.5,
+          in_clip_peak_sec: 2.5,
+          in_clip_action_end_sec: 4.5,
+          headline: "Insane Final-Round Clutch",
+          visual_description: "Player flicks three opponents on point.",
+          scenario_fit_rationale: "Direct climax match",
+          editorial_hook_tags: ["clutch"],
+          pacing_curve: "escalating",
+          transcript: [
+            {
+              start_in_clip_sec: 0.5,
+              end_in_clip_sec: 3.5,
+              speaker_or_source: "player",
+              text: "No way we just won that round",
+              tone_or_emotion: "excited",
+            },
+          ],
+          notable_sound_cues: ["headshot"],
+          continuity_tags: {},
+          focal_region_9x16: {
+            center_x_norm: 0.5,
+            center_y_norm: 0.5,
+            recommended_crop_width_norm: 0.45,
+            has_facecam: false,
+            facecam_box_norm: null,
+            critical_hud_notes: "Killfeed top-right",
+            reframing_advice: "Center crosshair",
+          },
+          audio_tracks: [],
+          scores: {
+            composite_score: 93,
+            scenario_relevance: 95,
+            virality_potential: 91,
+            hook_strength_first_2s: 92,
+            visual_clarity: 90,
+            audio_reaction_energy: 88,
+            mean_confidence: 0.92,
+          },
+          source_verified_complete: true,
+        },
+      ],
+    };
+
+    manifestPath = path.join(bundleDir, "manifest.json");
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+  });
+
+  afterAll(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("buildCliProgram exposes all 7 studio commands", () => {
+    const program = buildCliProgram();
+    const names = program.commands.map((c) => c.name()).sort();
+    expect(names).toEqual([
+      "compose",
+      "critique",
+      "doctor",
+      "plan",
+      "preview",
+      "produce",
+      "render",
+    ]);
+  });
+
+  it("runDoctor verifies OSS-only boundary and never leaks raw API keys", async () => {
+    const fakeGeminiKey = ["AIza", "SyFakeSecretValueForTesting1234567890"].join("");
+    const fakeOpenAiKey = ["sk-proj-", "FakeSecretOpenAIValue9876543210"].join("");
+    const baseCfg = loadStudioConfig();
+    const cfg: StudioConfig = {
+      ...baseCfg,
+      geminiApiKey: fakeGeminiKey,
+      openaiApiKey: fakeOpenAiKey,
+      anthropicApiKey: undefined,
+    };
+
+    const report = await runDoctor(cfg);
+    expect(report.ossBoundaryVerified).toBe(true);
+
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain(fakeGeminiKey);
+    expect(serialized).not.toContain(fakeOpenAiKey);
+
+    const scrubbed = scrubErrorMessage(
+      new Error(`Request failed using ${fakeGeminiKey} and ${fakeOpenAiKey}`),
+      cfg,
+    );
+    expect(scrubbed).not.toContain(fakeGeminiKey);
+    expect(scrubbed).not.toContain(fakeOpenAiKey);
+  });
+
+  it("runProduce executes full plan -> compose -> critique/repair -> render -> -14 LUFS master -> publish bundle", async () => {
+    const baseCfg = loadStudioConfig();
+    const config: StudioConfig = {
+      ...baseCfg,
+      sfxAssetsDir: path.join(tmpDir, "sfx"),
+      directorModel: "gemini-4-carbon",
+      geminiApiKey: undefined, // ensure offline fallbacks work cleanly
+      defaultFps: 30,
+      maxRepairIterations: 2,
+    };
+
+    const blueprint: EditBlueprint = {
+      schemaVersion: "1.0.0",
+      title: "Final-Round Clutch",
+      hookOneLiner: "One clip. Zero margin for error.",
+      narrativeGoal: "Showcase the peak clutch moment with clean kinetic captions.",
+      directorModel: "gemini-4-carbon",
+      fps: 30,
+      targetDurationSec: 5,
+      theme: {
+        groundHex: "#0B0E14",
+        surfaceHex: "#151A24",
+        inkHex: "#F8FAFC",
+        accentHex: "#FF4D4F",
+        accentBrightHex: "#FFD166",
+        displayFont: "Anton",
+        bodyFont: "Inter",
+        captionStyle: "pill_karaoke",
+        vignetteOpacity: 0.3,
+        grainOpacity: 0.05,
+      },
+      useVoiceover: false,
+      voiceName: "Kore",
+      useBgm: false,
+      bgmPrompt: "",
+      bgmTargetBpm: 120,
+      bgmBaseVolume: 0.2,
+      useGraphicOverlays: false,
+      scenes: [
+        {
+          sceneId: "scene-1",
+          clipId: "clip_01",
+          trimStartSec: 0.5,
+          durationSec: 3.5,
+          playbackRate: 1,
+          peakOffsetInSceneSec: 2.0,
+          beatLabel: "Clutch Flick",
+          verticalMode: "focal_crop",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.5,
+          peakPunchZoom: 1.08,
+          gameplayVolume: 0.9,
+          transitionOut: {
+            shader: "none",
+            durationSec: 0,
+            sfx: "none",
+          },
+          peakSfx: "impact_sub_drop",
+        },
+      ],
+      voiceoverSegments: [],
+      heroOverlays: [
+        {
+          id: "hero-1",
+          sceneIndex: 0,
+          startInSceneSec: 0.25,
+          durationSec: 1.8,
+          position: "top_safe",
+          eyebrow: "RANKED CLUTCH",
+          headline: "NO WAY THAT LANDED",
+          entranceAnimation: "slam",
+        },
+      ],
+      graphicBadges: [],
+      outroCta: {
+        headline: "SUBSCRIBE FOR MORE",
+        subtext: "New highlights daily",
+        durationSec: 1.2,
+      },
+      briefMarkdown: "# Editorial Brief\nHigh-impact clutch showcase.",
+      storyboardMarkdown: "# Storyboard\nScene 1: Clutch flick -> Outro.",
+      scriptMarkdown: "# Script\nNo way we just won that round.",
+    };
+
+    const patch: BlueprintPatch = {
+      rationale: "Increase caption contrast scrim for 9x16 clarity.",
+      overlayScrimOpacity: 0.78,
+    };
+
+    const copy: PublishCopy = {
+      youtubeTitle: "No Way That Final-Round Clutch Landed",
+      shortsTitle: "Final-Round Ranked Clutch #Shorts",
+      tiktokCaption: "Cleanest flick of the season.",
+      description: "Compiled with AIVIS Studio using local OSS HyperFrames.",
+      hashtags: ["gaming", "clutch", "shorts"],
+      chapters: [{ timestampSec: 0, label: "Clutch Flick" }],
+      thumbnailHeadline: "IMPOSSIBLE CLUTCH",
+    };
+
+    const mockDirector: StudioDirector = {
+      modelId: "gemini-4-carbon",
+      planEdit: vi.fn().mockResolvedValue(blueprint),
+      diagnoseAndPatch: vi.fn().mockResolvedValue(patch),
+      generatePublishCopy: vi.fn().mockResolvedValue(copy),
+    };
+
+    const mockOssRunner: OssHyperFramesRunner = {
+      runRaw: vi.fn().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" }),
+      lint: vi.fn().mockResolvedValue({
+        passed: true,
+        errorCount: 0,
+        warningCount: 0,
+        infoCount: 0,
+        findings: [],
+        rawOutput: "ok",
+      }),
+      check: vi.fn().mockResolvedValue({
+        passed: true,
+        errorCount: 0,
+        warningCount: 0,
+        findings: [],
+        rawOutput: "ok",
+      }),
+      snapshot: vi.fn().mockImplementation(async (_dir, opts) => ({
+        timestampsSec: opts.timestampsSec ?? [0.5],
+        framePaths: [pngFixturePath],
+        contactSheetPath: pngFixturePath,
+      })),
+      render: vi.fn().mockImplementation(async (projectDir, opts) => {
+        const isVertical = projectDir.endsWith("9x16");
+        await generateSyntheticMp4(
+          opts.outputPath,
+          isVertical ? 1080 : 1920,
+          isVertical ? 1920 : 1080,
+          4.7,
+          -25,
+        );
+        return { outputPath: opts.outputPath, rawOutput: "rendered" };
+      }),
+      timeline: vi.fn().mockResolvedValue({ ok: true, data: {}, rawOutput: "{}" }),
+      doctor: vi.fn().mockResolvedValue({ ok: true, rawOutput: "ok" }),
+    };
+
+    const highScoreAnswer = {
+      type: "score" as const,
+      score: 3.6,
+      confidence: 0.9,
+      probabilities: { "0": 0, "1": 0.02, "2": 0.08, "3": 0.4, "4": 0.5 },
+      legend: { "0": "0", "1": "1", "2": "2", "3": "3", "4": "4" },
+    };
+
+    let decisionCalls = 0;
+    const mockDecisionClient: DecisionClientLike = {
+      decisions: {
+        create: vi.fn().mockImplementation(async () => {
+          decisionCalls += 1;
+          if (decisionCalls === 1) {
+            return {
+              answers: {
+                hook_visual_impact: highScoreAnswer,
+                typography_legibility_and_contrast: {
+                  ...highScoreAnswer,
+                  score: 2.5, // 62.5 -> triggers repair iteration
+                },
+                safe_zone_compliance: highScoreAnswer,
+                focal_framing_accuracy: highScoreAnswer,
+                visual_aesthetic_cohesion: highScoreAnswer,
+                artifact_and_clipping_free: highScoreAnswer,
+              },
+            };
+          }
+          return {
+            answers: {
+              hook_visual_impact: highScoreAnswer,
+              typography_legibility_and_contrast: highScoreAnswer,
+              safe_zone_compliance: highScoreAnswer,
+              focal_framing_accuracy: highScoreAnswer,
+              visual_aesthetic_cohesion: highScoreAnswer,
+              artifact_and_clipping_free: highScoreAnswer,
+            },
+          };
+        }),
+      },
+    };
+
+    const result = await runProduce({
+      manifestPath,
+      scenarioPrompt: "Ranked clutch highlight",
+      outputDir: runOutDir,
+      fps: 30,
+      maxClips: 4,
+      targetDurationSec: 5,
+      noNvenc: true,
+      config,
+      director: mockDirector,
+      ossRunner: mockOssRunner,
+      decisionClient: mockDecisionClient,
+    });
+
+    expect(result.critique.passed).toBe(true);
+    expect(result.critique.iterationsRun).toBe(2);
+    expect(mockDirector.diagnoseAndPatch).toHaveBeenCalledTimes(1);
+
+    // Editorial docs & dual HyperFrames projects
+    expect(existsSync(path.join(runOutDir, "BRIEF.md"))).toBe(true);
+    expect(existsSync(path.join(runOutDir, "STORYBOARD.md"))).toBe(true);
+    expect(existsSync(path.join(runOutDir, "SCRIPT.md"))).toBe(true);
+    expect(existsSync(path.join(runOutDir, "edl.json"))).toBe(true);
+    expect(existsSync(path.join(runOutDir, "projects", "9x16", "index.html"))).toBe(true);
+    expect(existsSync(path.join(runOutDir, "projects", "16x9", "index.html"))).toBe(true);
+
+    // Publish bundle deliverables & QA certificate
+    expect(existsSync(result.publish.final9x16Path)).toBe(true);
+    expect(existsSync(result.publish.final16x9Path)).toBe(true);
+    expect(existsSync(result.publish.thumb9x16Path)).toBe(true);
+    expect(existsSync(result.publish.thumb16x9Path)).toBe(true);
+    expect(existsSync(result.publish.publishMarkdownPath)).toBe(true);
+    expect(existsSync(result.publish.publishMetadataPath)).toBe(true);
+    expect(existsSync(result.publish.qaCertificatePath)).toBe(true);
+
+    const qaCert = JSON.parse(
+      await readFile(result.publish.qaCertificatePath, "utf8"),
+    );
+    expect(qaCert.ossOnlyVerified).toBe(true);
+    expect(qaCert.overallPassed).toBe(true);
+    expect(qaCert.vertical.postVerify.passed).toBe(true);
+    expect(qaCert.landscape.postVerify.passed).toBe(true);
+    expect(qaCert.vertical.postVerify.measuredIntegratedLufs).toBeGreaterThanOrEqual(-16.5);
+    expect(qaCert.vertical.postVerify.measuredIntegratedLufs).toBeLessThanOrEqual(-12.0);
+  });
+});

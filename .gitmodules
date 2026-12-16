@@ -1,0 +1,6 @@
+[submodule "submodules/aivis"]
+	path = submodules/aivis
+	url = https://github.com/msk-one/aivis.git
+[submodule "submodules/hyperframes"]
+	path = submodules/hyperframes
+	url = https://github.com/heygen-com/hyperframes.git

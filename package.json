@@ -1,0 +1,40 @@
+{
+  "name": "aivis-studio",
+  "version": "0.1.0",
+  "description": "Agentic viral video studio orchestrator (Parts 2 & 3): turn AIVIS Stage 1 clip manifests or raw footage into dual-format 9:16 & 16:9 open-source HyperFrames projects and -14 LUFS publish-ready MP4s.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "aivis-studio": "./dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx src/cli.ts",
+    "generate:sfx": "tsx scripts/generate-sfx.ts",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest",
+    "@fontsource/anton": "^5.2.5",
+    "@fontsource/inter": "^5.2.5",
+    "@fontsource/space-grotesk": "^5.2.5",
+    "@google/genai": "^3.8.0",
+    "chalk": "^5.4.1",
+    "commander": "^13.1.0",
+    "dotenv": "^16.4.7",
+    "gsap": "^3.14.2",
+    "openai": "latest",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

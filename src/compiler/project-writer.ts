@@ -1,0 +1,463 @@
+import {
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
+import type {
+  AspectFormat,
+  BlueprintPatch,
+  CaptionPage,
+  CompiledProjectInfo,
+  DualCompiledProjects,
+  EditBlueprint,
+  ResolvedStage1Bundle,
+  StudioConfig,
+  SynthesizedMediaBundle,
+  WordTimestamp,
+} from "../types/core.js";
+import {
+  computeVerticalFrameLayout,
+  createTikTokStyleCaptions,
+  solveTimeline,
+  type SolvedTimelineResult,
+} from "../remotion-bridge/index.js";
+import {
+  buildCompositionDocument,
+  type CompiledMediaAssetRefs,
+  type FormatVisualTweaks,
+} from "./dom-builder.js";
+
+export interface CompileDualProjectsInput {
+  blueprint: EditBlueprint;
+  bundle: ResolvedStage1Bundle;
+  media: SynthesizedMediaBundle;
+  runDir: string;
+  config: StudioConfig;
+  visualTweaks?: Partial<Record<AspectFormat, FormatVisualTweaks>>;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function sanitizeFileSegment(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned || "asset";
+}
+
+/**
+ * Links `srcPath` into `destPath` using a zero-byte hardlink first, falling back
+ * to a file copy if hardlinking fails (e.g., cross-volume `EXDEV` or filesystem restriction).
+ */
+function linkOrCopyFile(srcPath: string, destPath: string): void {
+  const absSrc = resolve(srcPath);
+  const absDest = resolve(destPath);
+  if (absSrc === absDest) return;
+  if (existsSync(absDest)) {
+    rmSync(absDest, { force: true });
+  }
+  try {
+    linkSync(absSrc, absDest);
+  } catch {
+    copyFileSync(absSrc, absDest);
+  }
+}
+
+function copyVendorAssetsIntoProject(vendorAssetsDir: string, projectDir: string): void {
+  const targetVendorDir = join(projectDir, "assets", "vendor");
+  const targetFontsDir = join(targetVendorDir, "fonts");
+  mkdirSync(targetFontsDir, { recursive: true });
+
+  const vendorScripts: Array<{ srcName: string; destName: string }> = [
+    { srcName: "gsap.min.js", destName: "gsap.min.js" },
+    {
+      srcName: "hyperframes-shader-transitions.js",
+      destName: "hyperframes-shader-transitions.min.js",
+    },
+  ];
+  for (const { srcName, destName } of vendorScripts) {
+    const src = join(vendorAssetsDir, srcName);
+    if (!existsSync(src)) {
+      throw new Error(`Required local vendor script missing at ${src}`);
+    }
+    linkOrCopyFile(src, join(targetVendorDir, destName));
+  }
+
+  const srcFontsDir = join(vendorAssetsDir, "fonts");
+  if (!existsSync(srcFontsDir)) {
+    throw new Error(`Required local vendor fonts directory missing at ${srcFontsDir}`);
+  }
+  for (const entry of readdirSync(srcFontsDir)) {
+    const srcFont = join(srcFontsDir, entry);
+    if (!statSync(srcFont).isFile()) continue;
+    linkOrCopyFile(srcFont, join(targetFontsDir, entry));
+  }
+}
+
+/**
+ * Fallback caption word generator when `media.allWordsTimeline` is empty and
+ * Stage 1 clips contain spoken transcript segments inside the trimmed window.
+ */
+function buildFallbackTranscriptWords(timeline: SolvedTimelineResult): WordTimestamp[] {
+  const words: WordTimestamp[] = [];
+  let counter = 0;
+
+  for (const solved of timeline.scenes) {
+    const rate = solved.scene.playbackRate || 1;
+    const clipWindowStart = solved.mediaStartSec;
+    const clipWindowEnd = clipWindowStart + solved.elementDurationSec * rate;
+
+    for (const seg of solved.clip.transcript) {
+      if (seg.end_in_clip_sec <= clipWindowStart || seg.start_in_clip_sec >= clipWindowEnd) {
+        continue;
+      }
+      const segStartClip = Math.max(clipWindowStart, seg.start_in_clip_sec);
+      const segEndClip = Math.min(clipWindowEnd, seg.end_in_clip_sec);
+      const segStartMaster = solved.timelineStartSec + (segStartClip - clipWindowStart) / rate;
+      const segEndMaster = solved.timelineStartSec + (segEndClip - clipWindowStart) / rate;
+      const tokens = seg.text.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0 || segEndMaster <= segStartMaster + 0.05) continue;
+
+      const step = (segEndMaster - segStartMaster) / tokens.length;
+      for (let t = 0; t < tokens.length; t++) {
+        words.push({
+          id: `tr-w-${counter++}`,
+          text: tokens[t]!,
+          startSec: segStartMaster + t * step,
+          endSec: segStartMaster + (t + 1) * step,
+          speaker: seg.speaker_or_source,
+        });
+      }
+    }
+  }
+
+  return words;
+}
+
+/**
+ * Pure immutable blueprint patcher used by the Critic/Director self-repair loop.
+ * Applies `sceneOverrides` (by `sceneId`) and `overlayOverrides` (by `id`) with safe clamping.
+ */
+export function applyBlueprintPatch(
+  blueprint: EditBlueprint,
+  patch: BlueprintPatch,
+): EditBlueprint {
+  const sceneOverrideMap = new Map(
+    (patch.sceneOverrides ?? []).map((ov) => [ov.sceneId, ov] as const),
+  );
+  const overlayOverrideMap = new Map(
+    (patch.overlayOverrides ?? []).map((ov) => [ov.id, ov] as const),
+  );
+
+  const nextScenes = blueprint.scenes.map((scene) => {
+    const ov = sceneOverrideMap.get(scene.sceneId);
+    if (!ov) return { ...scene, transitionOut: { ...scene.transitionOut } };
+
+    return {
+      ...scene,
+      verticalMode: ov.verticalMode ?? scene.verticalMode,
+      focalCenterXNorm:
+        ov.focalCenterXNorm !== undefined
+          ? clamp(ov.focalCenterXNorm, 0.05, 0.95)
+          : scene.focalCenterXNorm,
+      focalCenterYNorm:
+        ov.focalCenterYNorm !== undefined
+          ? clamp(ov.focalCenterYNorm, 0.05, 0.95)
+          : scene.focalCenterYNorm,
+      peakPunchZoom:
+        ov.peakPunchZoom !== undefined
+          ? clamp(ov.peakPunchZoom, 1.0, 1.18)
+          : scene.peakPunchZoom,
+      durationSec:
+        ov.durationSec !== undefined ? Math.max(0.5, ov.durationSec) : scene.durationSec,
+      transitionOut: {
+        ...scene.transitionOut,
+        shader: ov.transitionShader ?? scene.transitionOut.shader,
+      },
+    };
+  });
+
+  const nextOverlays = blueprint.heroOverlays.map((overlay) => {
+    const ov = overlayOverrideMap.get(overlay.id);
+    if (!ov) return { ...overlay };
+
+    return {
+      ...overlay,
+      headline: ov.headline ?? overlay.headline,
+      subtext: ov.subtext !== undefined ? ov.subtext : overlay.subtext,
+      startInSceneSec:
+        ov.startInSceneSec !== undefined
+          ? Math.max(0.15, ov.startInSceneSec)
+          : overlay.startInSceneSec,
+      durationSec:
+        ov.durationSec !== undefined ? Math.max(0.5, ov.durationSec) : overlay.durationSec,
+      position: ov.position ?? overlay.position,
+      customHtmlFragment:
+        ov.customHtmlFragment !== undefined ? ov.customHtmlFragment : overlay.customHtmlFragment,
+      customCss: ov.customCss !== undefined ? ov.customCss : overlay.customCss,
+    };
+  });
+
+  return {
+    ...blueprint,
+    theme: { ...blueprint.theme },
+    outroCta: { ...blueprint.outroCta },
+    scenes: nextScenes,
+    voiceoverSegments: blueprint.voiceoverSegments.map((v) => ({ ...v })),
+    heroOverlays: nextOverlays,
+    graphicBadges: blueprint.graphicBadges.map((b) => ({ ...b })),
+  };
+}
+
+function stageSingleFormatProject(opts: {
+  format: AspectFormat;
+  width: number;
+  height: number;
+  projectDir: string;
+  blueprint: EditBlueprint;
+  timeline: SolvedTimelineResult;
+  captionPages: CaptionPage[];
+  media: SynthesizedMediaBundle;
+  config: StudioConfig;
+  visualTweaks?: FormatVisualTweaks;
+}): CompiledProjectInfo {
+  const {
+    format,
+    width,
+    height,
+    projectDir,
+    blueprint,
+    timeline,
+    captionPages,
+    media,
+    config,
+    visualTweaks,
+  } = opts;
+
+  const clipsDir = join(projectDir, "assets", "clips");
+  const badgesDir = join(projectDir, "assets", "badges");
+  mkdirSync(clipsDir, { recursive: true });
+  mkdirSync(badgesDir, { recursive: true });
+
+  // 1. Copy/link vendor assets (gsap, shader transitions, local woff2 fonts).
+  copyVendorAssetsIntoProject(config.vendorAssetsDir, projectDir);
+
+  // 2. Hardlink (or copy) video clips + zero-byte secondary aliases for split/cinema modes.
+  const primaryClipSrcByScene: Record<number, string> = {};
+  const facecamAliasSrcByScene: Record<number, string> = {};
+  const backdropAliasSrcByScene: Record<number, string> = {};
+  const linkedByClipId = new Map<string, string>();
+
+  for (const solved of timeline.scenes) {
+    const ext = extname(solved.clipPath) || ".mp4";
+    const safeId = sanitizeFileSegment(solved.clip.clip_id);
+    let relPath = linkedByClipId.get(solved.clip.clip_id);
+    if (!relPath) {
+      const fileName = `${safeId}${ext}`;
+      linkOrCopyFile(solved.clipPath, join(clipsDir, fileName));
+      relPath = `assets/clips/${fileName}`;
+      linkedByClipId.set(solved.clip.clip_id, relPath);
+    }
+    primaryClipSrcByScene[solved.sceneIndex] = relPath;
+
+    const layout = computeVerticalFrameLayout(solved.scene, solved.clip, width, height);
+    if (layout.mode === "facecam_split") {
+      const aliasName = `${safeId}_s${solved.sceneIndex}_cam${ext}`;
+      linkOrCopyFile(solved.clipPath, join(clipsDir, aliasName));
+      facecamAliasSrcByScene[solved.sceneIndex] = `assets/clips/${aliasName}`;
+    } else if (layout.mode === "cinema_hud_card") {
+      const aliasName = `${safeId}_s${solved.sceneIndex}_bg${ext}`;
+      linkOrCopyFile(solved.clipPath, join(clipsDir, aliasName));
+      backdropAliasSrcByScene[solved.sceneIndex] = `assets/clips/${aliasName}`;
+    }
+  }
+
+  // 3. Hardlink/copy audio mix (master_audio.wav or fallback BGM).
+  let masterAudioSrc: string | null = null;
+  let fallbackBgmSrc: string | null = null;
+  if (media.masterAudioPath && existsSync(media.masterAudioPath)) {
+    const ext = extname(media.masterAudioPath) || ".wav";
+    const fileName = `master_audio${ext}`;
+    linkOrCopyFile(media.masterAudioPath, join(projectDir, "assets", fileName));
+    masterAudioSrc = `assets/${fileName}`;
+  } else if (media.bgmPath && existsSync(media.bgmPath)) {
+    const ext = extname(media.bgmPath) || ".wav";
+    const fileName = `bgm${ext}`;
+    linkOrCopyFile(media.bgmPath, join(projectDir, "assets", fileName));
+    fallbackBgmSrc = `assets/${fileName}`;
+  }
+
+  // 4. Hardlink/copy graphic badges.
+  const badgeSrcById: Record<string, string> = {};
+  for (const [badgeId, badgePath] of Object.entries(media.badgeAssetPaths)) {
+    if (!badgePath || !existsSync(badgePath)) continue;
+    const ext = extname(badgePath) || ".png";
+    const fileName = `${sanitizeFileSegment(badgeId)}_${sanitizeFileSegment(basename(badgePath, ext))}${ext}`;
+    linkOrCopyFile(badgePath, join(badgesDir, fileName));
+    badgeSrcById[badgeId] = `assets/badges/${fileName}`;
+  }
+
+  const assetRefs: CompiledMediaAssetRefs = {
+    primaryClipSrcByScene,
+    facecamAliasSrcByScene,
+    backdropAliasSrcByScene,
+    masterAudioSrc,
+    fallbackBgmSrc,
+    badgeSrcById,
+  };
+
+  // 5. Build and emit index.html and hyperframes.json.
+  const built = buildCompositionDocument({
+    format,
+    width,
+    height,
+    blueprint,
+    timeline,
+    captionPages,
+    assets: assetRefs,
+    visualTweaks,
+  });
+
+  const indexHtmlPath = join(projectDir, "index.html");
+  const hyperframesJsonPath = join(projectDir, "hyperframes.json");
+  writeFileSync(indexHtmlPath, built.html, "utf-8");
+  writeFileSync(hyperframesJsonPath, built.hyperframesJson, "utf-8");
+
+  return {
+    format,
+    projectDir,
+    indexHtmlPath,
+    hyperframesJsonPath,
+    width,
+    height,
+    fps: blueprint.fps,
+    totalDurationSec: timeline.totalDurationSec,
+    solvedScenes: timeline.scenes,
+    captionPages,
+  };
+}
+
+/**
+ * Compiles editorial markdown deliverables (`BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, `edl.json`)
+ * and two fully self-contained open-source HyperFrames projects (`projects/9x16/` and `projects/16x9/`).
+ */
+export async function compileDualHyperFramesProjects(
+  input: CompileDualProjectsInput,
+): Promise<DualCompiledProjects> {
+  const { blueprint, bundle, media, runDir, config, visualTweaks } = input;
+  mkdirSync(runDir, { recursive: true });
+
+  const timeline = solveTimeline(blueprint, bundle);
+
+  const captionWords =
+    media.allWordsTimeline.length > 0
+      ? media.allWordsTimeline
+      : buildFallbackTranscriptWords(timeline);
+
+  const captionPages9x16 = createTikTokStyleCaptions(captionWords, {
+    maxWordsPerPage: 3,
+    maxCharsPerPage: 20,
+    minStartSec: 0.15,
+    maxDurationSec: timeline.totalDurationSec,
+  });
+  const captionPages16x9 = createTikTokStyleCaptions(captionWords, {
+    maxWordsPerPage: 4,
+    maxCharsPerPage: 26,
+    minStartSec: 0.15,
+    maxDurationSec: timeline.totalDurationSec,
+  });
+
+  // Write editorial artifacts at runDir root.
+  const briefPath = join(runDir, "BRIEF.md");
+  const storyboardPath = join(runDir, "STORYBOARD.md");
+  const scriptPath = join(runDir, "SCRIPT.md");
+  const edlPath = join(runDir, "edl.json");
+
+  writeFileSync(
+    briefPath,
+    blueprint.briefMarkdown.trim()
+      ? `${blueprint.briefMarkdown.trim()}\n`
+      : `# ${blueprint.title}\n\n${blueprint.narrativeGoal}\n`,
+    "utf-8",
+  );
+  writeFileSync(
+    storyboardPath,
+    blueprint.storyboardMarkdown.trim()
+      ? `${blueprint.storyboardMarkdown.trim()}\n`
+      : `# Storyboard — ${blueprint.title}\n`,
+    "utf-8",
+  );
+  writeFileSync(
+    scriptPath,
+    blueprint.scriptMarkdown.trim()
+      ? `${blueprint.scriptMarkdown.trim()}\n`
+      : `# Script — ${blueprint.title}\n`,
+    "utf-8",
+  );
+  writeFileSync(
+    edlPath,
+    `${JSON.stringify(
+      {
+        schemaVersion: blueprint.schemaVersion,
+        title: blueprint.title,
+        directorModel: blueprint.directorModel,
+        fps: blueprint.fps,
+        totalDurationSec: timeline.totalDurationSec,
+        outroStartSec: timeline.outroStartSec,
+        outroDurationSec: timeline.outroDurationSec,
+        scenes: timeline.scenes,
+        captionPages9x16,
+        captionPages16x9,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf-8",
+  );
+
+  // Compile both self-contained HyperFrames projects.
+  const verticalDir = join(runDir, "projects", "9x16");
+  const landscapeDir = join(runDir, "projects", "16x9");
+
+  const vertical = stageSingleFormatProject({
+    format: "9x16",
+    width: 1080,
+    height: 1920,
+    projectDir: verticalDir,
+    blueprint,
+    timeline,
+    captionPages: captionPages9x16,
+    media,
+    config,
+    visualTweaks: visualTweaks?.["9x16"],
+  });
+
+  const landscape = stageSingleFormatProject({
+    format: "16x9",
+    width: 1920,
+    height: 1080,
+    projectDir: landscapeDir,
+    blueprint,
+    timeline,
+    captionPages: captionPages16x9,
+    media,
+    config,
+    visualTweaks: visualTweaks?.["16x9"],
+  });
+
+  return {
+    runDir,
+    briefPath,
+    storyboardPath,
+    scriptPath,
+    edlPath,
+    vertical,
+    landscape,
+  };
+}
