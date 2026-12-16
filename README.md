@@ -21,9 +21,9 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#three-ways-to-use-it">Ways to Use It</a> ·
+  <a href="#four-ways-to-use-it">Ways to Use It</a> ·
   <a href="#brand-style-kits">Brand Kits</a> ·
-  <a href="#directors-voiceover--modes">Directors &amp; Voice</a> ·
+  <a href="#directors-voiceover--modes">Directors &amp; BYO-Subscription</a> ·
   <a href="#cli-reference">CLI Reference</a> ·
   <a href="#how-it-works">Architecture</a> ·
   <a href="SECURITY.md">Security</a>
@@ -37,13 +37,14 @@ Built as a clean orchestration layer on top of two untouched upstream submodules
 
 ---
 
-## Three ways to use it
+## Four ways to use it
 
 | Mode | Best for | Start |
 | :--- | :--- | :--- |
+| **One-command PC release installer** | Fast turnkey setup on Windows, macOS, or Linux — bundles **AIVIS Stage 1**, pre-built **HyperFrames Visual Studio Editor**, and an interactive **BYO-Subscription / BYOK** setup wizard (no Bun or git clone required). | Windows: `irm https://github.com/msk-one/aivis-studio/releases/latest/download/install.ps1 \| iex`<br>macOS/Linux: `curl -fsSL https://github.com/msk-one/aivis-studio/releases/latest/download/install.sh \| bash` |
 | **With your coding agent** | Driving the pipeline from Claude Code, Codex, Antigravity, Cursor, or Gemini CLI using natural language. | `npx skills add msk-one/aivis-studio` |
-| **One-command CLI pipeline** | Automated end-to-end production from a Stage 1 manifest (or raw folder/Drive) straight to `publish/` MP4s, `.srt`/`.vtt` sidecars, thumbnails & QA certificate. | `npx aivis-studio produce --manifest ./manifest.json --scenario "..."` |
-| **CLI + HyperFrames Studio UI** | Drafting the edit, voiceover, shaders, and captions from the CLI, then tweaking cuts, timing, or variables visually in the free HyperFrames Desktop App or Browser Studio before final render. | `plan` → `compose` → `edit` → `render` |
+| **One-command CLI pipeline** | Automated end-to-end production from a Stage 1 manifest (or raw folder/Drive) straight to `publish/` MP4s, `.srt`/`.vtt` sidecars, thumbnails & QA certificate. | `aivis-studio produce --manifest ./manifest.json --scenario "..."` |
+| **CLI + HyperFrames Studio UI** | Drafting the edit, voiceover, shaders, and captions from the CLI, then tweaking cuts, timing, or variables visually in the bundled open-source HyperFrames Browser Studio or Desktop App before final render. | `plan` → `compose` → `edit` → `render` |
 
 ---
 
@@ -69,7 +70,23 @@ Built as a clean orchestration layer on top of two untouched upstream submodules
 - **FFmpeg & FFprobe** on `PATH` (uses NVIDIA `h264_nvenc` automatically when available, with `libx264` fallback)
 - **Google Chrome / Chromium** for local HyperFrames checking and rendering (override via `CHROME_PATH` if needed)
 
-### Option 1: Give your coding agent the skill
+### Option 1: Install a turnkey GitHub Release bundle (Recommended for PC setup)
+
+Downloads the pre-built release archive (bundled with **AIVIS Stage 1**, pre-built **HyperFrames CLI + Visual Browser Studio Editor**, starter brand kits, and CC0 SFX — **no Bun or git required**), verifies SHA-256 checksums, installs runtime dependencies, adds `aivis-studio` to your `PATH`, and launches `aivis-studio setup`:
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/msk-one/aivis-studio/releases/latest/download/install.ps1 | iex
+```
+
+```bash
+# macOS / Linux
+curl -fsSL https://github.com/msk-one/aivis-studio/releases/latest/download/install.sh | bash
+```
+
+Re-run `aivis-studio setup` (alias `aivis-studio init`) anytime to switch between **Bring Your Own Subscription** (`codex login` / `claude auth login`) and **BYOK API keys**, or configure Stage 1 & voiceover. Baseline user config is saved to `%APPDATA%\aivis-studio\.env` (Windows) or `~/.config/aivis-studio/.env` (macOS/Linux, `0600`).
+
+### Option 2: Give your coding agent the skill
 
 ```bash
 npx skills add msk-one/aivis-studio
@@ -79,10 +96,10 @@ This installs [`skills/aivis-studio/SKILL.md`](skills/aivis-studio/SKILL.md) for
 
 Example prompts:
 - *"Run `aivis-studio doctor`, benchmark >250k-view YouTube videos for `Indie Co-Op Builder`, and save a playbook in `./research/coop-builder`."*
-- *"Produce a 30-second dual 9:16 and 16:9 community showcase from `./runs/stage1/manifest.json` using `--style ./examples/brands/studio-dark` and `--director-model astra-6.3`."*
+- *"Produce a 30-second dual 9:16 and 16:9 community showcase from `./runs/stage1/manifest.json` using `--style ./examples/brands/studio-dark` and `--director-model astra-6.3 --auth-mode subscription`."*
 - *"Plan and compose `./runs/patch-notes`, open the 9:16 cut in HyperFrames Studio so I can adjust the ending, then render and master to -14 LUFS."*
 
-### Option 2: Clone and run from the CLI
+### Option 3: Build from source (Contributors)
 
 ```bash
 git clone --recurse-submodules https://github.com/msk-one/aivis-studio.git
@@ -91,13 +108,7 @@ npm install
 npm run setup:hyperframes
 npm run generate:sfx
 npm run build
-```
-
-Copy `.env.example` to `.env` and set the API key for your preferred Director (plus optional `ELEVENLABS_API_KEY` for narration):
-
-```bash
-cp .env.example .env
-npx aivis-studio doctor
+npx aivis-studio setup --local
 ```
 
 ### Produce an edit end-to-end
@@ -149,15 +160,19 @@ Two ready-to-use starter kits are included:
 
 ## Directors, Voiceover & Modes
 
-### Pluggable Director models
+### Pluggable Director models & Bring Your Own Subscription (BYOS)
 
-Switch the editorial Director with `--director-model` or `AIVIS_STUDIO_MODEL` (all providers run on standard non-fast API tiers):
+Switch the editorial Director with `--director-model` (or `AIVIS_STUDIO_MODEL`) and choose subscription login or API keys with `--auth-mode` (or `AIVIS_AUTH_MODE`):
 
-| Director Model | CLI Flag Value | Provider & API | Required Env Var |
+| Director Model | CLI Flag Value | BYOK API Key | Bring Your Own Subscription (`--auth-mode subscription`) |
 | :--- | :--- | :--- | :--- |
-| **Gemini 4 Carbon** *(default)* | `gemini-4-carbon` | Google Gemini Interactions API | `GEMINI_API_KEY` |
-| **GPT-6.3 Astra** | `astra-6.3` *(alias: `gpt-6.3-astra`)* | OpenAI Responses API | `OPENAI_API_KEY` |
-| **Claude Fable 5.2** | `fable-5.2` *(alias: `claude-fable-5-2`)* | Anthropic Messages API | `ANTHROPIC_API_KEY` |
+| **Gemini 4 Carbon** *(default)* | `gemini-4-carbon` | `GEMINI_API_KEY` | Uses `GEMINI_API_KEY` (Google AI Studio) |
+| **GPT-6.3 Astra** | `astra-6.3` *(alias: `gpt-6.3-astra`)* | `OPENAI_API_KEY` | **ChatGPT Plus / Pro / Team** via official `codex` CLI (`codex login`) |
+| **Claude Fable 5.2** | `fable-5.2` *(alias: `claude-fable-5-2`)* | `ANTHROPIC_API_KEY` | **Claude Pro / Max / Team** via official `claude` CLI (`claude auth login`) |
+
+- **`--auth-mode auto` *(default)***: Uses the provider API key if set; otherwise falls back automatically to an authenticated local `codex` or `claude` subscription CLI.
+- **`--auth-mode subscription`**: Runs strictly through your signed-in `codex` or `claude` CLI (stripping `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` from child environments, using `--safe-mode` / `--sandbox read-only`, and never persisting temporary chat sessions).
+- **`--auth-mode api-key`**: Strictly uses direct REST SDK calls with your `.env` API keys (standard non-fast tiers only).
 
 ### Voiceover narration (`--tts-provider` / `TTS_PROVIDER`)
 
@@ -234,7 +249,8 @@ Every compiled composition is self-contained offline HTML + GSAP + WebGL shader 
 
 | Command | Purpose | Key Options |
 | :--- | :--- | :--- |
-| `aivis-studio doctor` | Verify Node 22+, Bun, FFmpeg/NVENC, Chrome, submodules, HyperFrames mode, vendor/SFX assets, TTS & redacted keys | `--json`, `--hf-mode <local\|heygen>`, `--tts-provider <id>` |
+| `aivis-studio setup` *(alias: `init`)* | Interactive baseline PC setup wizard (BYO-Subscription `codex`/`claude` or BYOK keys, Stage 1 `uv sync`, HyperFrames mode, `doctor`) | `--global`, `--local`, `--non-interactive`, `--director-model <id>`, `--auth-mode <mode>`, `--bootstrap-stage1` |
+| `aivis-studio doctor` | Verify Node 22+, Bun, FFmpeg/NVENC, Chrome, submodules, HyperFrames mode, vendor/SFX assets, TTS, subscription CLIs & redacted keys | `--json`, `--director-model <id>`, `--auth-mode <auto\|subscription\|api-key>`, `--hf-mode <local\|heygen>`, `--tts-provider <id>` |
 | `aivis-studio produce` | Full pipeline (`plan` → `compose` → `critique` → `render` → `-14 LUFS` master → `publish/`) | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>`, `--max-repairs <n>`, `--render-target <local\|cloud>` |
 | `aivis-studio plan` | Stage 1 resolution + Director planning (`BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, `edl.json`, `blueprint.json`) | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>` |
 | `aivis-studio compose` | Synthesize narration/SFX/BGM and compile dual `projects/9x16/` and `projects/16x9/` | `--run <dir>`, `--director-model <id>`, `--tts-provider <id>`, `--bgm-file <path>`, `--generative-graphics` |
@@ -247,7 +263,7 @@ Every compiled composition is self-contained offline HTML + GSAP + WebGL shader 
 | `aivis-studio research` | Benchmark `>= --min-views` YouTube hits + local `hyperframes measure` grammar into `playbook.json` & `PLAYBOOK.md` | `--topic <topic>`, `--min-views <n>`, `--director-model <id>`, `--reference-video <path>` (repeatable), `--output <dir>` |
 | `aivis-studio brand inspect` | Parse and validate any Brand Style Kit (`--style`) before planning or composing | `--style <path>`, `--json` |
 
-Shared flags accepted globally or per command: `--hf-mode <local|heygen>`, `--hf-credit-limit <n>`, `--tts-provider <auto|elevenlabs|heygen|none>`, `--bgm-file <path>`, `--style <path>`, `--playbook <path>`, `--burn-captions-16x9`, `--no-burn-captions-9x16`, `--generative-graphics`.
+Shared flags accepted globally or per command: `--auth-mode <auto|subscription|api-key>`, `--hf-mode <local|heygen>`, `--hf-credit-limit <n>`, `--tts-provider <auto|elevenlabs|heygen|none>`, `--bgm-file <path>`, `--style <path>`, `--playbook <path>`, `--burn-captions-16x9`, `--no-burn-captions-9x16`, `--generative-graphics`.
 
 ---
 

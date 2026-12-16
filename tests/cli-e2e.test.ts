@@ -21,6 +21,7 @@ import {
   runShare,
   scrubErrorMessage,
 } from "../src/orchestrator.js";
+import { runSetupWizard } from "../src/setup/index.js";
 import type {
   BlueprintPatch,
   EditBlueprint,
@@ -173,7 +174,7 @@ describe("CLI & End-to-End Orchestrator", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("buildCliProgram exposes all 12 studio commands and shared runtime flags", () => {
+  it("buildCliProgram exposes all 13 studio commands and shared runtime flags", () => {
     const program = buildCliProgram();
     const names = program.commands.map((c) => c.name()).sort();
     expect(names).toEqual([
@@ -188,10 +189,12 @@ describe("CLI & End-to-End Orchestrator", () => {
       "produce",
       "render",
       "research",
+      "setup",
       "share",
     ]);
 
     const globalFlags = program.options.map((o) => o.long);
+    expect(globalFlags).toContain("--auth-mode");
     expect(globalFlags).toContain("--hf-mode");
     expect(globalFlags).toContain("--hf-credit-limit");
     expect(globalFlags).toContain("--tts-provider");
@@ -736,5 +739,66 @@ describe("CLI & End-to-End Orchestrator", () => {
     expect(cloudPublish.qaCertificate.hyperframesMode).toBe("heygen");
     expect(cloudPublish.qaCertificate.vertical.postVerify.passed).toBe(true);
     expect(cloudPublish.qaCertificate.landscape.postVerify.passed).toBe(true);
+  });
+
+  it("runSetupWizard writes user baseline config non-interactively and verifies with doctor", async () => {
+    const setupDir = path.join(tmpDir, "setup_wizard_test");
+    const targetEnvPath = path.join(setupDir, ".env");
+
+    const mockSubscriptionRunner = vi.fn(async (req: { args: string[] }) => {
+      if (req.args.includes("auth") && req.args.includes("status")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            loggedIn: true,
+            authMethod: "claude.ai",
+            subscriptionType: "max",
+            email: "private-user@example.test",
+            orgId: "org_secret_999",
+            orgName: "Private Org",
+          }),
+          stderr: "",
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: "Logged in using ChatGPT",
+        stderr: "",
+      };
+    });
+
+    const baseCfg = loadStudioConfig();
+    const res = await runSetupWizard({
+      targetEnvPath,
+      nonInteractive: true,
+      directorModel: "fable-5.2",
+      authMode: "subscription",
+      ttsProvider: "none",
+      hyperframesMode: "local",
+      bootstrapStage1: false,
+      buildHyperframes: false,
+      config: {
+        ...baseCfg,
+        sfxAssetsDir: path.join(setupDir, "sfx"),
+      },
+      subscriptionRunner: mockSubscriptionRunner,
+    });
+
+    expect(res.envFilePath).toBe(path.resolve(targetEnvPath));
+    expect(res.directorModel).toBe("fable-5.2");
+    expect(res.directorAuthMode).toBe("subscription");
+    expect(res.ttsProvider).toBe("none");
+    expect(res.hyperframesMode).toBe("local");
+
+    const writtenEnv = await readFile(targetEnvPath, "utf8");
+    expect(writtenEnv).toContain("AIVIS_STUDIO_MODEL=fable-5.2");
+    expect(writtenEnv).toContain("AIVIS_AUTH_MODE=subscription");
+    expect(writtenEnv).toContain("TTS_PROVIDER=none");
+    expect(writtenEnv).toContain("HYPERFRAMES_MODE=local");
+
+    const serializedDoctor = JSON.stringify(res.doctor);
+    expect(serializedDoctor).not.toContain("private-user@example.test");
+    expect(serializedDoctor).not.toContain("org_secret_999");
+    expect(serializedDoctor).not.toContain("Private Org");
   });
 });

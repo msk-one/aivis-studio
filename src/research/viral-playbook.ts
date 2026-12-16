@@ -7,6 +7,10 @@ import OpenAI from "openai";
 import { ASTRA_API_MODEL } from "../directors/astra.js";
 import { CARBON_API_MODEL } from "../directors/carbon.js";
 import { FABLE_API_MODEL } from "../directors/fable.js";
+import {
+  resolveEffectiveDirectorAuth,
+  synthesizePlaybookViaSubscriptionCli,
+} from "../directors/subscription-cli.js";
 import { extractJsonObject } from "../directors/types.js";
 import {
   createHyperFramesRunner,
@@ -693,7 +697,22 @@ export async function runViralTopicResearch(
   });
 
   try {
-    if (input.config.directorModel === "fable-5.2" && input.config.anthropicApiKey) {
+    const effectiveAuth = await resolveEffectiveDirectorAuth(input.config).catch(() => null);
+    if (
+      effectiveAuth?.mode === "subscription" &&
+      (input.config.directorModel === "fable-5.2" || input.config.directorModel === "astra-6.3")
+    ) {
+      input.onProgress?.(
+        `Playbook Synthesis (${input.config.directorModel}, ${effectiveAuth.detail}): analyzing ${benchmarkVideos.length} benchmarks & ${thumbPaths.length} thumbnails...`,
+      );
+      const raw = await synthesizePlaybookViaSubscriptionCli({
+        modelId: input.config.directorModel,
+        prompt: synthesisPrompt,
+        thumbnailPaths: thumbPaths,
+        config: input.config,
+      });
+      finalPlaybook = mergeSynthesizedPlaybook(raw, fallbackPlaybook);
+    } else if (input.config.directorModel === "fable-5.2" && input.config.anthropicApiKey) {
       input.onProgress?.(
         `Playbook Synthesis (fable-5.2): analyzing ${benchmarkVideos.length} benchmarks, ${thumbPaths.length} thumbnails & web insights...`,
       );
@@ -728,7 +747,7 @@ export async function runViralTopicResearch(
       finalPlaybook = mergeSynthesizedPlaybook(raw, fallbackPlaybook);
     }
   } catch {
-    // Gracefully keep deterministic heuristic playbook when offline or API call fails
+    // Gracefully keep deterministic heuristic playbook when offline or API/CLI call fails
     finalPlaybook = fallbackPlaybook;
   }
 

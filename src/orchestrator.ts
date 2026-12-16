@@ -16,7 +16,6 @@ import {
 import {
   loadStudioConfig,
   safeConfigSummary,
-  validateApiKeyForDirector,
   type SafeStudioConfigSummary,
 } from "./config.js";
 import {
@@ -27,6 +26,11 @@ import {
 } from "./critic/index.js";
 import { createStudioDirector } from "./directors/factory.js";
 import { prepareClipMediaPreps } from "./directors/media-prep.js";
+import {
+  probeClaudeSubscription,
+  probeCodexSubscription,
+  resolveEffectiveDirectorAuth,
+} from "./directors/subscription-cli.js";
 import {
   assertHyperFramesCommandAllowed,
   buildHyperFramesChildEnv,
@@ -66,6 +70,7 @@ import type {
   AspectFormat,
   BrandStyleKit,
   CriticEvaluation,
+  DirectorAuthMode,
   DirectorModelId,
   DualCompiledProjects,
   EditBlueprint,
@@ -102,6 +107,7 @@ export interface DoctorReport {
 }
 
 export interface StudioRuntimeOverrides {
+  directorAuthMode?: DirectorAuthMode;
   hyperframesMode?: HyperFramesMode;
   hyperframesCreditLimit?: number;
   ttsProvider?: TtsProviderId;
@@ -344,6 +350,7 @@ function runtimeOverridesFrom(
   opts: StudioRuntimeOverrides,
 ): Partial<StudioConfig> {
   return {
+    directorAuthMode: opts.directorAuthMode,
     hyperframesMode: opts.hyperframesMode,
     hyperframesCreditLimit: opts.hyperframesCreditLimit,
     ttsProvider: opts.ttsProvider,
@@ -686,21 +693,33 @@ export async function runDoctor(
     detail: ttsDetail,
   });
 
-  // 11. Redacted API keys check
+  // 11. Subscription CLIs (BYOS — OpenAI Codex & Anthropic Claude Code; strictly PII-free)
+  const [claudeProbe, codexProbe] = await Promise.all([
+    probeClaudeSubscription({ cliBin: config.claudeCliBin }),
+    probeCodexSubscription({ cliBin: config.codexCliBin }),
+  ]);
+  checks.push({
+    id: "subscription_clis",
+    label: "Subscription CLIs (BYOS)",
+    status: "pass",
+    detail: `authMode=${config.directorAuthMode ?? "auto"} | claude=${claudeProbe.summary} | codex=${codexProbe.summary}`,
+  });
+
+  // 12. Director auth & redacted API keys check
   const summary = safeConfigSummary(config);
   const keySummary = `GEMINI=${summary.geminiApiKey} | OPENAI=${summary.openaiApiKey} | ANTHROPIC=${summary.anthropicApiKey} | ELEVENLABS=${summary.elevenlabsApiKey} | HEYGEN=${summary.heygenApiKey}`;
   let activeKeyValid = false;
   let activeKeyDetail = "";
   try {
-    validateApiKeyForDirector(config);
+    const resolvedAuth = await resolveEffectiveDirectorAuth(config);
     activeKeyValid = true;
-    activeKeyDetail = `director=${config.directorModel} ready | ${keySummary}`;
+    activeKeyDetail = `director=${config.directorModel} ready via ${resolvedAuth.mode} (${resolvedAuth.detail}) | ${keySummary}`;
   } catch (err) {
     activeKeyDetail = `${scrubErrorMessage(err, config)} | ${keySummary}`;
   }
   checks.push({
     id: "api_keys",
-    label: "Configured API keys (redacted)",
+    label: "Director auth & API keys (redacted)",
     status: activeKeyValid ? "pass" : "warn",
     detail: activeKeyDetail,
   });
@@ -727,9 +746,7 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
     ...runtimeOverridesFrom(options),
   });
 
-  if (!options.director) {
-    validateApiKeyForDirector(effectiveConfig);
-  }
+  const director = options.director ?? createStudioDirector(effectiveConfig);
 
   const runId = createRunId();
   const runDir = path.resolve(
@@ -769,7 +786,6 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
     viralPlaybook = await loadViralPlaybook(effectiveConfig.viralPlaybookPath);
   }
 
-  const director = options.director ?? createStudioDirector(effectiveConfig);
   const fps: 30 | 60 = options.fps ?? effectiveConfig.defaultFps;
   const targetDurationSec = options.targetDurationSec ?? 45;
 

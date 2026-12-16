@@ -1,6 +1,6 @@
 {
   "name": "aivis-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Open-source agentic video composition studio built on AIVIS and HyperFrames: compile dual 9:16 & 16:9 multi-track projects, brand style kits, visual QA, and -14 LUFS publish-ready MP4s.",
   "type": "module",
   "license": "Apache-2.0",
@@ -35,6 +35,7 @@
     "dev": "tsx src/cli.ts",
     "generate:sfx": "tsx scripts/generate-sfx.ts",
     "setup:hyperframes": "bun install --cwd submodules/hyperframes && bun run --cwd submodules/hyperframes build",
+    "package:release": "tsx scripts/build-release-bundle.ts",
     "start": "node dist/cli.js"
   },
   "dependencies": {

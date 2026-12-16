@@ -27,12 +27,13 @@ Confirm:
 - Offline vendor assets (`assets/vendor`) and SFX (`assets/sfx`) exist. If SFX are missing, run `npm run generate:sfx`.
 - The API key for the chosen `--director-model` (plus optional `ELEVENLABS_API_KEY` or `HEYGEN_API_KEY` for voiceover) is configured.
 
-### 2. Choose Director & Media Options
+### 2. Choose Director, Auth Mode & Media Options
 
-- **Director (`--director-model`)**:
+- **Director (`--director-model`) & Auth (`--auth-mode`)**:
   - `gemini-4-carbon` *(default)* — `GEMINI_API_KEY`
-  - `astra-6.3` (`gpt-6.3-astra`) — `OPENAI_API_KEY`
-  - `fable-5.2` (`claude-fable-5-2`) — `ANTHROPIC_API_KEY`
+  - `astra-6.3` (`gpt-6.3-astra`) — `OPENAI_API_KEY` **or** ChatGPT subscription via `codex login` (`--auth-mode subscription` / `auto`)
+  - `fable-5.2` (`claude-fable-5-2`) — `ANTHROPIC_API_KEY` **or** Claude subscription via `claude auth login` (`--auth-mode subscription` / `auto`)
+  - Run `npx aivis-studio setup` (alias `init`) for interactive baseline PC configuration (saved to `~/.config/aivis-studio/.env` or `%APPDATA%\aivis-studio\.env`).
 - **Voiceover (`--tts-provider`)**: `auto` | `elevenlabs` | `heygen` | `none`
 - **Brand Style Kit (`--style <path>`)**: Lock any Brand Style Kit (Claude Design export, `BRAND.md` / `frame.md`, `brand.json`, CSS tokens, local fonts, SVG/PNG logo — see `examples/brands/studio-dark` and `examples/brands/esports-kinetic`) into blueprint themes & compiled compositions. Validate first with `npx aivis-studio brand inspect --style <path>`.
 - **Viral Topic Playbook (`--playbook <path>`)**: Benchmark >250k-view YouTube long-form/Shorts hits and optional `--reference-video` grammar (`reverse-any-video`) via:

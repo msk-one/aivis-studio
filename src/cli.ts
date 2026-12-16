@@ -9,6 +9,7 @@ import {
 } from "./brand/index.js";
 import {
   loadStudioConfig,
+  normalizeDirectorAuthMode,
   normalizeDirectorModelId,
   normalizeHyperFramesMode,
   normalizeTtsProvider,
@@ -28,8 +29,10 @@ import {
   type StudioRuntimeOverrides,
 } from "./orchestrator.js";
 import { runViralTopicResearch } from "./research/index.js";
+import { runSetupWizard } from "./setup/index.js";
 import type {
   AspectFormat,
+  DirectorAuthMode,
   DirectorModelId,
   HyperFramesMode,
   RenderTarget,
@@ -85,6 +88,11 @@ function parseDirectorOption(raw: string | undefined): DirectorModelId | undefin
   return normalizeDirectorModelId(raw);
 }
 
+function parseDirectorAuthModeOption(raw: string | undefined): DirectorAuthMode | undefined {
+  if (raw === undefined) return undefined;
+  return normalizeDirectorAuthMode(raw);
+}
+
 function parseFormatOption(raw: string | undefined): AspectFormat {
   if (raw === undefined) return "9x16";
   if (raw === "9x16" || raw === "16x9") return raw;
@@ -115,6 +123,7 @@ function parseRenderTargetOption(
 }
 
 interface SharedRuntimeFlags {
+  authMode?: string;
   hfMode?: string;
   hfCreditLimit?: string;
   ttsProvider?: string;
@@ -140,6 +149,10 @@ function addHyperFramesFlags(cmd: Command): Command {
 
 function addMediaFlags(cmd: Command): Command {
   return cmd
+    .option(
+      "--auth-mode <mode>",
+      "Director auth: auto (default) | subscription (codex/claude CLI) | api-key",
+    )
     .option(
       "--tts-provider <provider>",
       "Voiceover provider: auto | elevenlabs | heygen | none",
@@ -172,6 +185,7 @@ function resolveRuntimeFlags(
   localOpts: SharedRuntimeFlags,
 ): StudioRuntimeOverrides {
   const globalOpts = program.opts<SharedRuntimeFlags>();
+  const authModeRaw = localOpts.authMode ?? globalOpts.authMode;
   const hfModeRaw = localOpts.hfMode ?? globalOpts.hfMode;
   const hfCreditRaw = localOpts.hfCreditLimit ?? globalOpts.hfCreditLimit;
   const ttsProviderRaw = localOpts.ttsProvider ?? globalOpts.ttsProvider;
@@ -190,6 +204,7 @@ function resolveRuntimeFlags(
       : undefined;
 
   return {
+    directorAuthMode: parseDirectorAuthModeOption(authModeRaw),
     hyperframesMode: parseHyperFramesModeOption(hfModeRaw),
     hyperframesCreditLimit: parsePositiveNumberOption(
       hfCreditRaw,
@@ -225,15 +240,21 @@ export function buildCliProgram(): Command {
   const doctorCmd = program
     .command("doctor")
     .description(
-      "Check Node 22+, Bun, FFmpeg/FFprobe/NVENC, Chrome, submodules, HyperFrames mode, vendor/SFX assets, TTS provider, and redacted API keys.",
+      "Check Node 22+, Bun, FFmpeg/FFprobe/NVENC, Chrome, submodules, HyperFrames mode, vendor/SFX assets, TTS provider, subscription CLIs, and redacted API keys.",
     )
+    .option("--director-model <model>", "Director brain: gemini-4-carbon | astra-6.3 | fable-5.2")
     .option("--json", "Output full doctor report as JSON", false);
   addHyperFramesFlags(doctorCmd);
   addMediaFlags(doctorCmd);
-  doctorCmd.action(async (opts: SharedRuntimeFlags & { json?: boolean }) => {
-    const runtime = resolveRuntimeFlags(program, opts);
-    const config = loadStudioConfig(runtime);
-    const report = await runDoctor(config);
+  doctorCmd.action(
+    async (opts: SharedRuntimeFlags & { directorModel?: string; json?: boolean }) => {
+      const runtime = resolveRuntimeFlags(program, opts);
+      const directorModel = parseDirectorOption(opts.directorModel);
+      const config = loadStudioConfig({
+        ...runtime,
+        ...(directorModel ? { directorModel } : {}),
+      });
+      const report = await runDoctor(config);
 
     if (opts.json) {
       console.log(JSON.stringify(report, null, 2));
@@ -797,6 +818,63 @@ export function buildCliProgram(): Command {
         console.log(`\n${formatBrandKitSummary(kit)}\n`);
       },
     );
+
+  const setupCmd = program
+    .command("setup")
+    .alias("init")
+    .description(
+      "Interactive baseline PC setup wizard: configure BYO-Subscription (Codex/Claude CLI) or BYOK keys, Stage 1 AIVIS, and HyperFrames Studio.",
+    )
+    .option("--global", "Write baseline config to user config directory (default)", false)
+    .option("--local", "Write config to ./.env in current working directory", false)
+    .option("-y, --yes", "Accept defaults and run non-interactively", false)
+    .option("--non-interactive", "Run non-interactively using detected defaults", false)
+    .option("--director-model <model>", "Default Director: gemini-4-carbon | astra-6.3 | fable-5.2")
+    .option("--bootstrap-stage1", "Run `uv sync` in bundled submodules/aivis if uv is installed", false)
+    .option("--build-hyperframes", "Build bundled submodules/hyperframes CLI if not built", false);
+  addHyperFramesFlags(setupCmd);
+  addMediaFlags(setupCmd);
+  setupCmd.action(
+    async (
+      opts: SharedRuntimeFlags & {
+        global?: boolean;
+        local?: boolean;
+        nonInteractive?: boolean;
+        yes?: boolean;
+        directorModel?: string;
+        bootstrapStage1?: boolean;
+        buildHyperframes?: boolean;
+      },
+    ) => {
+      const runtime = resolveRuntimeFlags(program, opts);
+      const directorModel = parseDirectorOption(opts.directorModel);
+      const result = await runSetupWizard({
+        scope: opts.local ? "local" : "global",
+        nonInteractive: Boolean(opts.nonInteractive || opts.yes),
+        directorModel,
+        authMode: runtime.directorAuthMode,
+        ttsProvider: runtime.ttsProvider,
+        hyperframesMode: runtime.hyperframesMode,
+        bootstrapStage1: Boolean(opts.bootstrapStage1),
+        buildHyperframes: Boolean(opts.buildHyperframes),
+      });
+
+      console.log(chalk.bold("\nPost-Setup Doctor Summary\n"));
+      for (const item of result.doctor.checks) {
+        const badge =
+          item.status === "pass"
+            ? chalk.green("PASS")
+            : item.status === "warn"
+              ? chalk.yellow("WARN")
+              : chalk.red("FAIL");
+        console.log(`  [${badge}] ${chalk.bold(item.label)} — ${item.detail}`);
+      }
+      console.log("");
+      if (!result.doctor.ok) {
+        process.exitCode = 1;
+      }
+    },
+  );
 
   return program;
 }

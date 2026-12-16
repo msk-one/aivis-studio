@@ -6,6 +6,8 @@
 
 export type DirectorModelId = "gemini-4-carbon" | "astra-6.3" | "fable-5.2";
 
+export type DirectorAuthMode = "auto" | "subscription" | "api-key";
+
 export type HyperFramesMode = "local" | "heygen";
 
 export type TtsProviderId = "auto" | "elevenlabs" | "heygen" | "none";
@@ -671,6 +673,10 @@ export interface QaCertificate {
   runId: string;
   createdAtUtc: string;
   directorModel: DirectorModelId;
+  directorAuthMode?: DirectorAuthMode;
+  claudeCliBin?: string;
+  codexCliBin?: string;
+  userConfigPath?: string;
   hyperframesMode: HyperFramesMode;
   overallPassed: boolean;
   vertical: {
@@ -716,6 +722,10 @@ export interface StudioConfig {
   vendorAssetsDir: string;
   sfxAssetsDir: string;
   directorModel: DirectorModelId;
+  directorAuthMode?: DirectorAuthMode;
+  claudeCliBin?: string;
+  codexCliBin?: string;
+  userConfigPath?: string;
   hyperframesMode: HyperFramesMode;
   hyperframesCreditLimit?: number;
   ttsProvider: TtsProviderId;

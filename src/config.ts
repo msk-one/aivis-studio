@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import type {
+  DirectorAuthMode,
   DirectorModelId,
   HyperFramesMode,
   StudioConfig,
@@ -35,6 +37,37 @@ export function normalizeDirectorModelId(raw: string | undefined): DirectorModel
     );
   }
   return normalized;
+}
+
+export function normalizeDirectorAuthMode(raw: string | undefined): DirectorAuthMode {
+  if (!raw || !raw.trim()) return "auto";
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === "auto") return "auto";
+  if (cleaned === "subscription" || cleaned === "sub" || cleaned === "cli" || cleaned === "byos") {
+    return "subscription";
+  }
+  if (cleaned === "api-key" || cleaned === "apikey" || cleaned === "key" || cleaned === "byok") {
+    return "api-key";
+  }
+  throw new Error(
+    `Unsupported director auth mode "${raw}". Expected one of: auto, subscription, api-key.`,
+  );
+}
+
+export function resolveUserConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.AIVIS_STUDIO_CONFIG_DIR?.trim()) {
+    return path.resolve(env.AIVIS_STUDIO_CONFIG_DIR.trim());
+  }
+  if (process.platform === "win32") {
+    const appData = env.APPDATA?.trim() || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "aivis-studio");
+  }
+  const xdg = env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
+  return path.join(xdg, "aivis-studio");
+}
+
+export function resolveUserConfigEnvPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveUserConfigDir(env), ".env");
 }
 
 export function normalizeHyperFramesMode(raw: string | undefined): HyperFramesMode {
@@ -101,12 +134,17 @@ function maskKey(key: string | undefined): string {
 export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioConfig {
   const repoRoot = path.resolve(overrides.repoRoot ?? DEFAULT_REPO_ROOT);
 
-  // Load .env from repoRoot (without clobbering already-set environment variables)
+  // Load project .env first, then user-scoped baseline ~/.config/aivis-studio/.env
+  // (never clobbering already-set environment variables or project-level overrides).
   const envPath = path.join(repoRoot, ".env");
   if (fs.existsSync(envPath)) {
     dotenv.config({ path: envPath, override: false });
   } else {
     dotenv.config({ override: false });
+  }
+  const userConfigPath = path.resolve(overrides.userConfigPath ?? resolveUserConfigEnvPath());
+  if (fs.existsSync(userConfigPath) && path.resolve(envPath) !== userConfigPath) {
+    dotenv.config({ path: userConfigPath, override: false });
   }
 
   const aivisSubmoduleDir = path.resolve(
@@ -148,6 +186,13 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
   const directorModel = overrides.directorModel
     ? normalizeDirectorModelId(overrides.directorModel)
     : normalizeDirectorModelId(process.env.AIVIS_STUDIO_MODEL);
+
+  const directorAuthMode = overrides.directorAuthMode
+    ? normalizeDirectorAuthMode(overrides.directorAuthMode)
+    : normalizeDirectorAuthMode(process.env.AIVIS_AUTH_MODE);
+
+  const claudeCliBin = overrides.claudeCliBin ?? process.env.CLAUDE_CLI_BIN?.trim() ?? undefined;
+  const codexCliBin = overrides.codexCliBin ?? process.env.CODEX_CLI_BIN?.trim() ?? undefined;
 
   const hyperframesMode = overrides.hyperframesMode
     ? normalizeHyperFramesMode(overrides.hyperframesMode)
@@ -219,6 +264,10 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
     vendorAssetsDir,
     sfxAssetsDir,
     directorModel,
+    directorAuthMode,
+    claudeCliBin: claudeCliBin || undefined,
+    codexCliBin: codexCliBin || undefined,
+    userConfigPath,
     hyperframesMode,
     hyperframesCreditLimit,
     ttsProvider,
@@ -285,6 +334,7 @@ export interface SafeStudioConfigSummary {
   vendorAssetsDir: string;
   sfxAssetsDir: string;
   directorModel: DirectorModelId;
+  directorAuthMode: DirectorAuthMode;
   hyperframesMode: HyperFramesMode;
   hyperframesCreditLimit?: number;
   ttsProvider: TtsProviderId;
@@ -309,6 +359,7 @@ export function safeConfigSummary(config: StudioConfig): SafeStudioConfigSummary
     vendorAssetsDir: config.vendorAssetsDir,
     sfxAssetsDir: config.sfxAssetsDir,
     directorModel: config.directorModel,
+    directorAuthMode: config.directorAuthMode ?? "auto",
     hyperframesMode: config.hyperframesMode,
     hyperframesCreditLimit: config.hyperframesCreditLimit,
     ttsProvider: config.ttsProvider,

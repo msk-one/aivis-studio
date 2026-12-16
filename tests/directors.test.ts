@@ -16,15 +16,21 @@ import {
   FABLE_API_MODEL,
   AstraStudioDirector,
   CarbonStudioDirector,
+  ClaudeSubscriptionDirector,
+  CodexSubscriptionDirector,
   FableStudioDirector,
   buildPlanEditPrompt,
   buildPublishCopyPrompt,
   createStudioDirector,
   prepareClipMediaPreps,
+  probeClaudeSubscription,
+  probeCodexSubscription,
   sanitizeAndValidateBlueprint,
   type AstraClientLike,
   type CarbonClientLike,
   type FableClientLike,
+  type SubscriptionSubprocessRequest,
+  type SubscriptionSubprocessRunner,
 } from "../src/directors/index.js";
 import {
   discoverHighPerformingYouTubeVideos,
@@ -873,52 +879,53 @@ describe("FableStudioDirector (claude-fable-5-2)", () => {
   });
 });
 
+function makeCriticFixture(input: DirectorPlanInput, snapshotPath: string): {
+  blueprint: EditBlueprint;
+  project: CompiledProjectInfo;
+  snapshot: SnapshotCaptureResult;
+} {
+  const bp = createSampleRawBlueprintJson() as unknown as EditBlueprint;
+  bp.scenes[0]!.durationSec = 6.0;
+  bp.scenes[0]!.peakOffsetInSceneSec = 2.5;
+  bp.scenes[0]!.verticalMode = "focal_crop";
+  bp.scenes[1]!.transitionOut = { shader: "none", durationSec: 0, sfx: "none" };
+
+  const project: CompiledProjectInfo = {
+    format: "9x16",
+    projectDir: path.join(input.workDir, "projects", "9x16"),
+    indexHtmlPath: path.join(input.workDir, "projects", "9x16", "index.html"),
+    hyperframesJsonPath: path.join(input.workDir, "projects", "9x16", "hyperframes.json"),
+    width: 1080,
+    height: 1920,
+    fps: 60,
+    totalDurationSec: 14.0,
+    solvedScenes: [
+      {
+        sceneIndex: 0,
+        scene: bp.scenes[0]!,
+        clip: input.manifest.clips[0]!,
+        clipPath: input.resolvedClipPaths.clip_001!,
+        timelineStartSec: 0,
+        timelineEndSec: 6.0,
+        mediaStartSec: 0.5,
+        elementDurationSec: 6.0,
+        masterPeakSec: 2.5,
+        transitionOut: null,
+      },
+    ],
+    captionPages: [],
+  };
+
+  const snapshot: SnapshotCaptureResult = {
+    timestampsSec: [0.5, 2.5, 5.5],
+    framePaths: [snapshotPath],
+    contactSheetPath: snapshotPath,
+  };
+
+  return { blueprint: bp, project, snapshot };
+}
+
 describe("Self-sufficient Visual Critic (evaluateSnapshots) across all 3 Directors & Decision1 fallback", () => {
-  function makeCriticFixture(input: DirectorPlanInput, snapshotPath: string): {
-    blueprint: EditBlueprint;
-    project: CompiledProjectInfo;
-    snapshot: SnapshotCaptureResult;
-  } {
-    const bp = createSampleRawBlueprintJson() as unknown as EditBlueprint;
-    bp.scenes[0]!.durationSec = 6.0;
-    bp.scenes[0]!.peakOffsetInSceneSec = 2.5;
-    bp.scenes[0]!.verticalMode = "focal_crop";
-    bp.scenes[1]!.transitionOut = { shader: "none", durationSec: 0, sfx: "none" };
-
-    const project: CompiledProjectInfo = {
-      format: "9x16",
-      projectDir: path.join(input.workDir, "projects", "9x16"),
-      indexHtmlPath: path.join(input.workDir, "projects", "9x16", "index.html"),
-      hyperframesJsonPath: path.join(input.workDir, "projects", "9x16", "hyperframes.json"),
-      width: 1080,
-      height: 1920,
-      fps: 60,
-      totalDurationSec: 14.0,
-      solvedScenes: [
-        {
-          sceneIndex: 0,
-          scene: bp.scenes[0]!,
-          clip: input.manifest.clips[0]!,
-          clipPath: input.resolvedClipPaths.clip_001!,
-          timelineStartSec: 0,
-          timelineEndSec: 6.0,
-          mediaStartSec: 0.5,
-          elementDurationSec: 6.0,
-          masterPeakSec: 2.5,
-          transitionOut: null,
-        },
-      ],
-      captionPages: [],
-    };
-
-    const snapshot: SnapshotCaptureResult = {
-      timestampsSec: [0.5, 2.5, 5.5],
-      framePaths: [snapshotPath],
-      contactSheetPath: snapshotPath,
-    };
-
-    return { blueprint: bp, project, snapshot };
-  }
 
   it("CarbonStudioDirector.evaluateSnapshots scores snapshots via interactions.create without mutating repair chain", async () => {
     const { input, snapshotPath } = createFixturePlanInput();
@@ -1180,17 +1187,33 @@ describe("Self-sufficient Visual Critic (evaluateSnapshots) across all 3 Directo
 });
 
 describe("Factory validation & media-prep integration", () => {
-  it("throws when required provider API key is missing and no mock client is passed", () => {
+  it("throws when required provider API key is missing in api-key auth mode and no mock client is passed", () => {
     expect(() =>
       createStudioDirector(
-        loadStudioConfig({ directorModel: "gemini-4-carbon", geminiApiKey: "" }),
+        loadStudioConfig({
+          directorModel: "gemini-4-carbon",
+          directorAuthMode: "api-key",
+          geminiApiKey: "",
+        }),
       ),
     ).toThrow(/GEMINI_API_KEY/);
     expect(() =>
-      createStudioDirector(loadStudioConfig({ directorModel: "astra-6.3", openaiApiKey: "" })),
+      createStudioDirector(
+        loadStudioConfig({
+          directorModel: "astra-6.3",
+          directorAuthMode: "api-key",
+          openaiApiKey: "",
+        }),
+      ),
     ).toThrow(/OPENAI_API_KEY/);
     expect(() =>
-      createStudioDirector(loadStudioConfig({ directorModel: "fable-5.2", anthropicApiKey: "" })),
+      createStudioDirector(
+        loadStudioConfig({
+          directorModel: "fable-5.2",
+          directorAuthMode: "api-key",
+          anthropicApiKey: "",
+        }),
+      ),
     ).toThrow(/ANTHROPIC_API_KEY/);
   });
 
@@ -1567,5 +1590,258 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
       viralPlaybook,
     });
     expect(copyPrompt).toContain("Sandbox Multiplayer Just Broke Physics");
+  });
+});
+
+describe("BYO-Subscription Directors (codex & claude CLIs)", () => {
+  it("probes claude & codex subscription status while strictly dropping email, orgId, orgName, and configDirectory PII", async () => {
+    const claudeCalls: SubscriptionSubprocessRequest[] = [];
+    const claudeRunner: SubscriptionSubprocessRunner = async (req) => {
+      claudeCalls.push(req);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          loggedIn: true,
+          authMethod: "claude.ai",
+          subscriptionType: "max",
+          email: "secret.creator@example.com",
+          orgId: "org_01SECRETORGID",
+          orgName: "Secret Creator Studio",
+          configDirectory: "/Users/secretuser/.claude",
+        }),
+        stderr: "",
+      };
+    };
+
+    const claudeProbe = await probeClaudeSubscription({ runner: claudeRunner });
+    expect(claudeProbe.installed).toBe(true);
+    expect(claudeProbe.loggedIn).toBe(true);
+    expect(claudeProbe.authMethod).toBe("claude.ai");
+    expect(claudeProbe.subscriptionType).toBe("max");
+    expect(claudeCalls[0]?.env.ANTHROPIC_API_KEY).toBeUndefined();
+
+    const claudeJson = JSON.stringify(claudeProbe);
+    expect(claudeJson).not.toContain("secret.creator@example.com");
+    expect(claudeJson).not.toContain("org_01SECRETORGID");
+    expect(claudeJson).not.toContain("Secret Creator Studio");
+    expect(claudeJson).not.toContain("/Users/secretuser/.claude");
+
+    const codexCalls: SubscriptionSubprocessRequest[] = [];
+    const codexRunner: SubscriptionSubprocessRunner = async (req) => {
+      codexCalls.push(req);
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "Logged in using ChatGPT (account: personal.codex@example.org)",
+      };
+    };
+
+    const codexProbe = await probeCodexSubscription({ runner: codexRunner });
+    expect(codexProbe.installed).toBe(true);
+    expect(codexProbe.loggedIn).toBe(true);
+    expect(codexProbe.authMethod).toBe("chatgpt");
+    expect(codexCalls[0]?.env.OPENAI_API_KEY).toBeUndefined();
+    expect(codexCalls[0]?.env.CODEX_API_KEY).toBeUndefined();
+    expect(JSON.stringify(codexProbe)).not.toContain("personal.codex@example.org");
+  });
+
+  it("CodexSubscriptionDirector runs read-only ephemeral codex exec with strict schema and stripped API keys", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const calls: SubscriptionSubprocessRequest[] = [];
+
+    const mockRunner: SubscriptionSubprocessRunner = async (req) => {
+      calls.push(req);
+      const outIdx = req.args.indexOf("-o");
+      const outPath = outIdx >= 0 ? req.args[outIdx + 1] : undefined;
+
+      let payload: unknown;
+      if (calls.length === 1) {
+        payload = createSampleRawBlueprintJson({ directorModel: "astra-6.3" });
+      } else if (calls.length === 2) {
+        payload = {
+          hookVisualImpact: 88,
+          typographyLegibilityAndContrast: 84,
+          safeZoneCompliance: 90,
+          focalFramingAccuracy: 86,
+          visualAestheticCohesion: 87,
+          artifactAndClippingFree: 92,
+          meanConfidence: 0.9,
+          notes: ["Clean contrast and crisp hook beat."],
+        };
+      } else if (calls.length === 3) {
+        payload = {
+          rationale: "Raise bottom caption offset slightly.",
+          captionBottomOffsetDeltaPx: -24,
+        };
+      } else {
+        payload = {
+          youtubeTitle: "Castle Drag That Broke Sandbox Physics",
+          shortsTitle: "Entire Castle Moved In 1 Click",
+          tiktokCaption: "Would you try this build?",
+          description: "Compiled with Codex subscription mode.",
+          hashtags: ["gaming", "#sandbox"],
+          chapters: [{ timestampSec: 0, label: "Castle Hook" }],
+          thumbnailHeadline: "MOVED A CASTLE",
+        };
+      }
+
+      if (outPath) {
+        fs.writeFileSync(outPath, JSON.stringify(payload), "utf8");
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const baseCfg = loadStudioConfig();
+    const director = createStudioDirector(
+      {
+        ...baseCfg,
+        directorModel: "astra-6.3",
+        directorAuthMode: "subscription",
+        openaiApiKey: "sk-proj-should-not-leak-to-codex",
+      },
+      { subscriptionRunner: mockRunner },
+    );
+    expect(director).toBeInstanceOf(CodexSubscriptionDirector);
+
+    const bp = await director.planEdit(input);
+    expect(bp.directorModel).toBe("astra-6.3");
+
+    const call1 = calls[0]!;
+    expect(call1.args).toContain("exec");
+    expect(call1.args).toContain("--skip-git-repo-check");
+    expect(call1.args).toContain("--ephemeral");
+    expect(call1.args).toContain("-s");
+    expect(call1.args).toContain("read-only");
+    expect(call1.args).toContain("--output-schema");
+    expect(call1.args).toContain("-o");
+    expect(call1.args[call1.args.length - 1]).toBe("-");
+    expect(call1.env.OPENAI_API_KEY).toBeUndefined();
+    expect(call1.env.CODEX_API_KEY).toBeUndefined();
+
+    const { project, snapshot } = makeCriticFixture(input, snapshotPath);
+    const evalRes = await director.evaluateSnapshots!({
+      blueprint: bp,
+      project,
+      format: "9x16",
+      snapshot,
+      config: baseCfg,
+    });
+    expect(evalRes.passed).toBe(true);
+    expect(evalRes.scores.hookVisualImpact).toBe(88);
+
+    const qa = createFixtureQaInputs();
+    const patch = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(patch.captionBottomOffsetDeltaPx).toBe(-24);
+
+    const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(copy.hashtags).toEqual(["#gaming", "#sandbox"]);
+  });
+
+  it("ClaudeSubscriptionDirector runs claude -p --safe-mode (never --bare) with stripped ANTHROPIC_API_KEY", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const calls: SubscriptionSubprocessRequest[] = [];
+
+    const mockRunner: SubscriptionSubprocessRunner = async (req) => {
+      calls.push(req);
+      let resultObj: unknown;
+      if (calls.length === 1) {
+        resultObj = createSampleRawBlueprintJson({ directorModel: "fable-5.2" });
+      } else if (calls.length === 2) {
+        resultObj = {
+          hookVisualImpact: 91,
+          typographyLegibilityAndContrast: 89,
+          safeZoneCompliance: 92,
+          focalFramingAccuracy: 90,
+          visualAestheticCohesion: 93,
+          artifactAndClippingFree: 94,
+          meanConfidence: 0.92,
+          notes: ["High-impact kinetic typography and clean safe zones."],
+        };
+      } else if (calls.length === 3) {
+        resultObj = {
+          rationale: "Darken top scrim for stronger headline pop.",
+          overlayScrimOpacity: 0.62,
+        };
+      } else {
+        resultObj = {
+          youtubeTitle: "Moving an Entire Fortress in One Click",
+          shortsTitle: "Fortress Drag #Shorts",
+          tiktokCaption: "Rate this build 1-10.",
+          description: "Compiled with Claude subscription mode.",
+          hashtags: ["#gaming", "sandbox"],
+          chapters: [{ timestampSec: 0, label: "Hook" }],
+          thumbnailHeadline: "FORTRESS LIFT",
+        };
+      }
+
+      // Claude CLI --output-format json wraps structured output in an envelope
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: JSON.stringify(resultObj),
+        }),
+        stderr: "",
+      };
+    };
+
+    const baseCfg = loadStudioConfig();
+    const director = createStudioDirector(
+      {
+        ...baseCfg,
+        directorModel: "fable-5.2",
+        directorAuthMode: "auto",
+        anthropicApiKey: undefined,
+      },
+      { subscriptionRunner: mockRunner },
+    );
+    expect(director).toBeInstanceOf(ClaudeSubscriptionDirector);
+
+    const bp = await director.planEdit(input);
+    expect(bp.directorModel).toBe("fable-5.2");
+
+    const call1 = calls[0]!;
+    expect(call1.args).toContain("-p");
+    expect(call1.args).toContain("--safe-mode");
+    expect(call1.args).toContain("--no-session-persistence");
+    expect(call1.args).toContain("--output-format");
+    expect(call1.args).toContain("json");
+    expect(call1.args).not.toContain("--bare");
+    // planEdit omits --json-schema to avoid Anthropic compiled-grammar complexity limits
+    expect(call1.args).not.toContain("--json-schema");
+    expect(call1.env.ANTHROPIC_API_KEY).toBeUndefined();
+
+    const { project, snapshot } = makeCriticFixture(input, snapshotPath);
+    const evalRes = await director.evaluateSnapshots!({
+      blueprint: bp,
+      project,
+      format: "9x16",
+      snapshot,
+      config: baseCfg,
+    });
+    expect(evalRes.passed).toBe(true);
+    expect(calls[1]?.args).toContain("--json-schema");
+    expect(calls[1]?.args).not.toContain("--bare");
+
+    const qa = createFixtureQaInputs();
+    const patch = await director.diagnoseAndPatch({
+      blueprint: bp,
+      format: "9x16",
+      ...qa,
+      snapshotImagePaths: [snapshotPath],
+      iteration: 1,
+    });
+    expect(patch.overlayScrimOpacity).toBe(0.62);
+
+    const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(copy.hashtags).toEqual(["#gaming", "#sandbox"]);
   });
 });
