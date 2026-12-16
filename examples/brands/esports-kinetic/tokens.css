@@ -1,0 +1,19 @@
+/* Apex Kinetic — Esports & Competitive Highlight Tokens */
+:root {
+  --apex-bg: #090D16;
+  --apex-surface: #131B2E;
+  --apex-ink: #F8FAFC;
+  --apex-accent: #FF4D2D;
+  --apex-accent-bright: #FFD166;
+  --apex-border: #2A3650;
+}
+
+.hero-overlay-anim.is-feature-box {
+  border-color: var(--apex-border, #2A3650);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.56);
+}
+
+.brand-bug {
+  border: 1px solid var(--apex-border, #2A3650);
+  background: rgba(9, 13, 22, 0.76);
+}

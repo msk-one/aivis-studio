@@ -562,13 +562,23 @@ export async function runDoctor(
 
   // 6. submodules/hyperframes CLI
   const hfCliExists = existsSync(config.hyperframesCliBin);
+  const hfSubmoduleHasPkg = existsSync(path.join(config.hyperframesSubmoduleDir, "package.json"));
+  const hfCliInSubmodule = path
+    .resolve(config.hyperframesCliBin)
+    .startsWith(path.resolve(config.hyperframesSubmoduleDir));
+  const hfSubmoduleDistExists = existsSync(
+    path.join(path.dirname(config.hyperframesCliBin), "..", "dist", "cli.js"),
+  );
+  const hfCliBuilt = !hfCliInSubmodule || !hfSubmoduleHasPkg || hfSubmoduleDistExists;
   checks.push({
     id: "hyperframes_cli",
     label: "submodules/hyperframes CLI",
-    status: hfCliExists ? "pass" : "fail",
-    detail: hfCliExists
-      ? config.hyperframesCliBin
-      : `missing at ${config.hyperframesCliBin}`,
+    status: hfCliExists && hfCliBuilt ? "pass" : "fail",
+    detail: !hfCliExists
+      ? `missing at ${config.hyperframesCliBin} (run: git submodule update --init --recursive)`
+      : !hfCliBuilt
+        ? `submodule present at ${config.hyperframesCliBin} but not built yet (run: npm run setup:hyperframes)`
+        : config.hyperframesCliBin,
   });
 
   // 7. HyperFrames execution mode (local free default vs heygen connected mode)

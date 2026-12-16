@@ -96,10 +96,10 @@ function createFixturePlanInput(): { input: DirectorPlanInput; snapshotPath: str
         clip_id: "clip_001",
         rank: 1,
         source_file_id: "file_1",
-        source_filename: "oblivion_1.mp4",
-        source_subfolder: "Broman",
-        source_relative_path: "Broman/oblivion_1.mp4",
-        detected_game_title: "Oblivion Remastered",
+        source_filename: "sandbox_1.mp4",
+        source_subfolder: "creator_alpha",
+        source_relative_path: "creator_alpha/sandbox_1.mp4",
+        detected_game_title: "Sandbox Horizons",
         clip_relpath: "clip_001.mp4",
         source_cut_start_sec: 10,
         source_action_start_sec: 10.5,
@@ -119,7 +119,7 @@ function createFixturePlanInput(): { input: DirectorPlanInput; snapshotPath: str
         pacing_curve: "Fast ascent into big reveal",
         transcript: [],
         notable_sound_cues: ["Keyboard taps"],
-        continuity_tags: { game_title: "Oblivion Remastered" },
+        continuity_tags: { game_title: "Sandbox Horizons" },
         focal_region_9x16: {
           center_x_norm: 0.62,
           center_y_norm: 0.5,
@@ -147,10 +147,10 @@ function createFixturePlanInput(): { input: DirectorPlanInput; snapshotPath: str
         clip_id: "clip_002",
         rank: 2,
         source_file_id: "file_2",
-        source_filename: "oblivion_2.mp4",
-        source_subfolder: "Strife",
-        source_relative_path: "Strife/oblivion_2.mp4",
-        detected_game_title: "Oblivion Remastered",
+        source_filename: "sandbox_2.mp4",
+        source_subfolder: "creator_beta",
+        source_relative_path: "creator_beta/sandbox_2.mp4",
+        detected_game_title: "Sandbox Horizons",
         clip_relpath: "clip_002.mp4",
         source_cut_start_sec: 1,
         source_action_start_sec: 1.5,
@@ -170,7 +170,7 @@ function createFixturePlanInput(): { input: DirectorPlanInput; snapshotPath: str
         pacing_curve: "Smooth buildup to ignition",
         transcript: [],
         notable_sound_cues: ["Orchestral swell"],
-        continuity_tags: { game_title: "Oblivion Remastered" },
+        continuity_tags: { game_title: "Sandbox Horizons" },
         focal_region_9x16: {
           center_x_norm: 0.53,
           center_y_norm: 0.48,
@@ -431,7 +431,7 @@ describe("CarbonStudioDirector (gemini-4-carbon)", () => {
                   shortsTitle: "Wait For The Castle Drag",
                   tiktokCaption: "Would you build this fortress?",
                   description: "Full sandbox highlight edit.",
-                  hashtags: ["gaming", "#oblivion"],
+                  hashtags: ["gaming", "#sandbox"],
                   chapters: [{ timestampSec: 0, label: "Castle Hook" }],
                   thumbnailHeadline: "MOVED A CASTLE",
                 }),
@@ -494,7 +494,7 @@ describe("CarbonStudioDirector (gemini-4-carbon)", () => {
     expect(patch.sceneOverrides?.[0]?.sceneId).toBe("scene_01");
 
     const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
-    expect(copy.hashtags).toEqual(["#gaming", "#oblivion"]);
+    expect(copy.hashtags).toEqual(["#gaming", "#sandbox"]);
   });
 });
 
@@ -529,8 +529,8 @@ describe("AstraStudioDirector (gpt-6.3-astra)", () => {
               youtubeTitle: "Castle Moving Glitch or Genius?",
               shortsTitle: "Castle Moved Instantly",
               tiktokCaption: "Watch till the spire ignites!",
-              description: "Oblivion Remastered highlights.",
-              hashtags: ["#oblivion", "#shorts"],
+              description: "Sandbox Horizons highlights.",
+              hashtags: ["#sandbox", "#shorts"],
               chapters: [{ timestampSec: 0, label: "Opening Hook" }],
               thumbnailHeadline: "CASTLE MOVED",
             }),
@@ -672,8 +672,8 @@ describe("FableStudioDirector (claude-fable-5-2)", () => {
                   youtubeTitle: "He Dragged an Entire Castle!",
                   shortsTitle: "Watch This Castle Move",
                   tiktokCaption: "Best sandbox edit ever.",
-                  description: "Oblivion Remastered montage.",
-                  hashtags: ["#gaming", "#oblivionremastered"],
+                  description: "Sandbox Horizons montage.",
+                  hashtags: ["#gaming", "#sandboxhorizons"],
                   chapters: [{ timestampSec: 0, label: "Hook" }],
                   thumbnailHeadline: "CASTLE DRAG",
                 }),
@@ -1345,7 +1345,7 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
     })) as unknown as typeof fetch;
 
     const results = await discoverHighPerformingYouTubeVideos({
-      topic: "Oblivion Remastered",
+      topic: "Sandbox Horizons",
       minViews: 250_000,
       maxResults: 10,
       fetchImpl: mockFetch,
@@ -1357,6 +1357,45 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
     expect(results[0]?.isShort).toBe(true);
     expect(results[1]?.videoId).toBe("vid_hit_01");
     expect(results[1]?.viewCount).toBe(634_083);
+
+    // Security regression: reject malicious traversal videoId values
+    const evilYtData = {
+      contents: {
+        twoColumnSearchResultsRenderer: {
+          primaryContents: {
+            sectionListRenderer: {
+              contents: [
+                {
+                  itemSectionRenderer: {
+                    contents: [
+                      {
+                        videoRenderer: {
+                          videoId: "../../evil_escape",
+                          title: { simpleText: "Traversal Attempt" },
+                          viewCountText: { simpleText: "900,000 views" },
+                          lengthText: { simpleText: "10:00" },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const evilFetch = vi.fn(async () => ({
+      ok: true,
+      text: async () => `<html><script>var ytInitialData = ${JSON.stringify(evilYtData)};</script></html>`,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    })) as unknown as typeof fetch;
+    const evilResults = await discoverHighPerformingYouTubeVideos({
+      topic: "Sandbox Horizons",
+      minViews: 250_000,
+      fetchImpl: evilFetch,
+    });
+    expect(evilResults).toHaveLength(0);
   });
 
   it("measureReferenceVideoGrammar extracts probe, cuts, events, and look metrics gracefully", async () => {
@@ -1441,7 +1480,7 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
           durationSec: 2.0,
           kind: "lower_third",
           position: "lower_left",
-          headline: "STRIFE BUILD",
+          headline: "CREATOR BUILD",
           entranceAnimation: "scale_pop",
         },
       ],
@@ -1457,8 +1496,8 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
   it("injects BrandStyleKit, TopicViralPlaybook, VFX speed-ramp/shader steering, and titleFormulas into prompts", () => {
     const { input } = createFixturePlanInput();
     const brandKit: BrandStyleKit = {
-      brandName: "OB:MP Official",
-      sourcePath: "/tmp/obmp",
+      brandName: "Studio Dark Official",
+      sourcePath: "/tmp/studio-dark",
       themeOverrides: {
         groundHex: "#090D16",
         accentHex: "#E8B931",
@@ -1467,12 +1506,12 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
       cssVariables: { "--brand-accent": "#E8B931" },
       customBrandCss: "",
       fonts: [],
-      watermarkTag: "OB:MP",
-      editorialGuidelines: "Keep imperial gold accents crisp and preserve HUD readability.",
+      watermarkTag: "STUDIO",
+      editorialGuidelines: "Keep warm gold accents crisp and preserve HUD readability.",
     };
     const viralPlaybook: TopicViralPlaybook = {
       schemaVersion: "1.0.0",
-      topic: "Oblivion Remastered Multiplayer",
+      topic: "Sandbox Horizons Multiplayer",
       minViews: 250_000,
       generatedAtUtc: "2026-12-16T00:00:00Z",
       directorModel: "fable-5.2",
@@ -1480,7 +1519,7 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
         {
           videoId: "abc123",
           url: "https://www.youtube.com/watch?v=abc123",
-          title: "Oblivion Multiplayer Changes Everything",
+          title: "Sandbox Multiplayer Changes Everything",
           channel: "TopCreator",
           viewCount: 820_000,
           viewCountText: "820K views",
@@ -1501,8 +1540,8 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
         minDistinctClipsRatio: 0.9,
         shaderTransitionRatio: 0.65,
         openingHookRule: "Open on co-op castle chaos at t=0.0s",
-        featureBoxRule: "Use top_right feature_box for mod mechanics",
-        titleFormulas: ["Oblivion Multiplayer Just Broke Physics"],
+        featureBoxRule: "Use top_right feature_box for game mechanics",
+        titleFormulas: ["Sandbox Multiplayer Just Broke Physics"],
       },
       summaryMarkdown: "# Playbook",
     };
@@ -1511,10 +1550,10 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
       { ...input, brandKit, viralPlaybook },
       "astra-6.3",
     );
-    expect(planPrompt).toContain("BRAND STYLE KIT LOCKED: OB:MP Official");
+    expect(planPrompt).toContain("BRAND STYLE KIT LOCKED: Studio Dark Official");
     expect(planPrompt).toContain("accentHex=#E8B931");
-    expect(planPrompt).toContain("imperial gold accents crisp");
-    expect(planPrompt).toContain('VIRAL TOPIC PLAYBOOK ("Oblivion Remastered Multiplayer"');
+    expect(planPrompt).toContain("warm gold accents crisp");
+    expect(planPrompt).toContain('VIRAL TOPIC PLAYBOOK ("Sandbox Horizons Multiplayer"');
     expect(planPrompt).toContain("Clean widescreen with .srt sidecars");
     expect(planPrompt).toContain("Punch-zoom on 1.5s hook beat");
     expect(planPrompt).toContain('kind: "feature_box"');
@@ -1527,6 +1566,6 @@ describe("Variety-balanced clip selection, research discovery, feature_box & pla
       manifest: input.manifest,
       viralPlaybook,
     });
-    expect(copyPrompt).toContain("Oblivion Multiplayer Just Broke Physics");
+    expect(copyPrompt).toContain("Sandbox Multiplayer Just Broke Physics");
   });
 });

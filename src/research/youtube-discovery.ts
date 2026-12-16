@@ -1,10 +1,18 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { ensureWithinDirectory, sanitizeFilenameSafe } from "../security.js";
 import type { BenchmarkVideoEntry } from "../types/core.js";
 
 const YOUTUBE_SEARCH_BASE = "https://www.youtube.com/results?search_query=";
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
+const FETCH_TIMEOUT_MS = 15_000;
+const MAX_SEARCH_HTML_CHARS = 12_000_000;
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
+function isValidYouTubeVideoId(videoId: string): boolean {
+  return YOUTUBE_VIDEO_ID_RE.test(videoId);
+}
 
 /**
  * Parses YouTube view-count strings such as `"634,083 views"`, `"1.4M views"`,
@@ -141,7 +149,7 @@ function parseDurationSeconds(durationText: string): number | null {
 
 function parseVideoRenderer(raw: Record<string, unknown>): BenchmarkVideoEntry | null {
   const videoId = typeof raw.videoId === "string" ? raw.videoId.trim() : "";
-  if (!videoId) return null;
+  if (!videoId || !isValidYouTubeVideoId(videoId)) return null;
 
   const title = readYouTubeText(raw.title);
   if (!title) return null;
@@ -186,7 +194,7 @@ function parseVideoRenderer(raw: Record<string, unknown>): BenchmarkVideoEntry |
 
 function parseReelItemRenderer(raw: Record<string, unknown>): BenchmarkVideoEntry | null {
   const videoId = typeof raw.videoId === "string" ? raw.videoId.trim() : "";
-  if (!videoId) return null;
+  if (!videoId || !isValidYouTubeVideoId(videoId)) return null;
 
   const title = readYouTubeText(raw.headline) || readYouTubeText(raw.title);
   if (!title) return null;
@@ -223,7 +231,7 @@ function parseShortsLockupViewModel(raw: Record<string, unknown>): BenchmarkVide
       videoId = entityMatch[1];
     }
   }
-  if (!videoId) return null;
+  if (!videoId || !isValidYouTubeVideoId(videoId)) return null;
 
   const overlay = raw.overlayMetadata as Record<string, unknown> | undefined;
   const primaryTitle = readYouTubeText(overlay?.primaryText);
@@ -311,8 +319,8 @@ export async function discoverHighPerformingYouTubeVideos(
 
   const queries = [
     topic,
+    `${topic} highlights`,
     `${topic} showcase`,
-    `${topic} mods build`,
     `${topic} shorts`,
   ];
 
@@ -328,9 +336,11 @@ export async function discoverHighPerformingYouTubeVideos(
             "accept-language": "en-US,en;q=0.9",
             cookie: "CONSENT=YES+cb.20210328-17-p0.en+FX+917",
           },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (!response.ok) return;
         const html = await response.text();
+        if (html.length > MAX_SEARCH_HTML_CHARS) return;
         const initialData = extractYtInitialData(html);
         if (!initialData) return;
         collectYouTubeEntries(initialData, collected);
@@ -390,14 +400,17 @@ export async function discoverHighPerformingYouTubeVideos(
     await Promise.all(
       topForThumbs.map(async (entry) => {
         try {
+          if (!isValidYouTubeVideoId(entry.videoId)) return;
           const thumbUrl = `https://i.ytimg.com/vi/${encodeURIComponent(entry.videoId)}/hqdefault.jpg`;
           const res = await fetchFn(thumbUrl, {
             headers: { "user-agent": DEFAULT_USER_AGENT },
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           });
           if (!res.ok) return;
           const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length === 0) return;
-          const dest = path.join(input.thumbnailsDir!, `${entry.videoId}.jpg`);
+          if (buf.length === 0 || buf.length > MAX_THUMBNAIL_BYTES) return;
+          const safeFile = `${sanitizeFilenameSafe(entry.videoId, 32)}.jpg`;
+          const dest = ensureWithinDirectory(input.thumbnailsDir!, safeFile);
           await writeFile(dest, buf);
           entry.thumbnailPath = dest;
         } catch {

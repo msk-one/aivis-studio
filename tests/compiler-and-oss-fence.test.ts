@@ -557,7 +557,7 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
       source_filename: `match_${rank}.mp4`,
       source_subfolder: "raw",
       source_relative_path: `raw/match_${rank}.mp4`,
-      detected_game_title: "Oblivion Remastered",
+      detected_game_title: "Sandbox Horizons",
       clip_relpath: `clips/${id}.mp4`,
       source_cut_start_sec: 0,
       source_action_start_sec: 1,
@@ -933,12 +933,12 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
 });
 
 describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX protection", () => {
-  it("loadBrandStyleKit('examples/brands/obmp') loads OB:MP hex palette, CSS vars, SVG logo, and guidelines", async () => {
-    const obmpDir = join(REPO_ROOT, "examples", "brands", "obmp");
-    const kit = await loadBrandStyleKit(obmpDir);
+  it("loadBrandStyleKit loads starter kits (studio-dark & esports-kinetic), strips unsafe SVG/CSS, and blocks symlink escapes", async () => {
+    const studioDarkDir = join(REPO_ROOT, "examples", "brands", "studio-dark");
+    const kit = await loadBrandStyleKit(studioDarkDir);
 
-    expect(kit.brandName).toBe("OB:MP");
-    expect(kit.watermarkTag).toBe("OB:MP");
+    expect(kit.brandName).toBe("Studio Dark");
+    expect(kit.watermarkTag).toBe("STUDIO");
     expect(kit.themeOverrides.groundHex).toBe("#0C0B0E");
     expect(kit.themeOverrides.surfaceHex).toBe("#17151C");
     expect(kit.themeOverrides.inkHex).toBe("#F3EAD8");
@@ -953,22 +953,42 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
     expect(kit.captions?.verticalBottomPct).toBe(20);
     expect(kit.captions?.variant).toBe("themed_stroke");
 
-    expect(kit.cssVariables["--obmp-bg"]).toBe("#0C0B0E");
-    expect(kit.cssVariables["--obmp-gold"]).toBe("#D4AF63");
-    expect(kit.cssVariables["--obmp-border"]).toBe("#3D3428");
+    expect(kit.cssVariables["--studio-bg"]).toBe("#0C0B0E");
+    expect(kit.cssVariables["--studio-accent"]).toBe("#D4AF63");
+    expect(kit.cssVariables["--studio-border"]).toBe("#3D3428");
 
     expect(kit.logoAssetPath).toContain("logo.svg");
     expect(kit.inlineLogoSvg).toBeDefined();
     expect(kit.inlineLogoSvg).toContain("<svg");
     expect(kit.inlineLogoSvg).not.toMatch(/<script|\bon[a-z]+\s*=/i);
 
-    expect(kit.editorialGuidelines).toContain("OB:MP");
+    expect(kit.editorialGuidelines).toContain("Studio Dark");
     expect(kit.editorialGuidelines).toContain("#D4AF63");
     expect(kit.editorialGuidelines.length).toBeLessThanOrEqual(2500);
 
     const summary = formatBrandKitSummary(kit);
-    expect(summary).toContain("OB:MP");
+    expect(summary).toContain("Studio Dark");
     expect(summary).toContain("#D4AF63");
+
+    // Verify JSON-based starter kit (esports-kinetic)
+    const esportsKit = await loadBrandStyleKit(join(REPO_ROOT, "examples", "brands", "esports-kinetic"));
+    expect(esportsKit.brandName).toBe("Apex Kinetic");
+    expect(esportsKit.watermarkTag).toBe("APEX");
+    expect(esportsKit.themeOverrides.accentHex).toBe("#FF4D2D");
+    expect(esportsKit.themeOverrides.displayFont).toBe("Anton");
+    expect(esportsKit.captions?.variant).toBe("glass_pill");
+    expect(esportsKit.inlineLogoSvg).toContain("<svg");
+
+    // Verify unsafe SVG logos (XSS, foreignObject, data URI) are rejected
+    const unsafeKitDir = createTempDir("aivis-brand-unsafe-svg-");
+    writeFileSync(
+      join(unsafeKitDir, "logo.svg"),
+      `<svg viewBox="0 0 40 40" onload="alert(1)"><foreignObject><div>xss</div></foreignObject><script>evil()</script></svg>`,
+      "utf-8",
+    );
+    writeFileSync(join(unsafeKitDir, "brand.json"), JSON.stringify({ brandName: "Untrusted" }), "utf-8");
+    const unsafeKit = await loadBrandStyleKit(unsafeKitDir);
+    expect(unsafeKit.inlineLogoSvg).toBeUndefined();
 
     // Also verify single-file CSS loading & sanitization
     const singleCssDir = createTempDir("aivis-brand-single-");
@@ -1005,7 +1025,7 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
 
     const words = [
       { id: "w0", text: "Multiplayer", startSec: 0.2, endSec: 0.6 },
-      { id: "w1", text: "Oblivion", startSec: 0.62, endSec: 1.05 },
+      { id: "w1", text: "sandbox", startSec: 0.62, endSec: 1.05 },
       { id: "w2", text: "works!", startSec: 1.08, endSec: 1.45 },
       { id: "w3", text: "Build", startSec: 2.0, endSec: 2.3 },
       { id: "w4", text: "castles", startSec: 2.32, endSec: 2.75 },
@@ -1014,12 +1034,12 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
 
     const cues = buildSubtitleCuesFromWords(words, { maxWordsPerCue: 4, maxCharsPerCue: 32 });
     expect(cues).toHaveLength(2);
-    expect(cues[0]!.text).toBe("Multiplayer Oblivion works!");
+    expect(cues[0]!.text).toBe("Multiplayer sandbox works!");
     expect(cues[1]!.text).toBe("Build castles together.");
     expect(cues[0]!.endSec).toBeLessThanOrEqual(cues[1]!.startSec);
 
     const srt = formatSrtSubtitles(cues);
-    expect(srt).toContain("1\n00:00:00,200 --> 00:00:01,450\nMultiplayer Oblivion works!");
+    expect(srt).toContain("1\n00:00:00,200 --> 00:00:01,450\nMultiplayer sandbox works!");
     expect(srt).toContain("2\n00:00:02,000 --> 00:00:03,300\nBuild castles together.");
 
     const vtt = formatVttSubtitles(cues);
@@ -1040,11 +1060,11 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
     const rawBytes = readFileSync(sidecars.subtitlesSrtPath!);
     // UTF-8 without BOM
     expect(rawBytes[0]).not.toBe(0xef);
-    expect(rawBytes.toString("utf8")).toContain("Multiplayer Oblivion works!");
+    expect(rawBytes.toString("utf8")).toContain("Multiplayer sandbox works!");
   });
 
-  it("compiles OB:MP brand kit with unburned 16x9, centered lower-third 9x16 captions, top-right feature box, VFX protection, and passes live hyperframes lint", async () => {
-    const workDir = createTempDir("aivis-studio-obmp-");
+  it("compiles Studio Dark brand kit with unburned 16x9, centered lower-third 9x16 captions, concise top-right feature chip, VFX protection, and passes live hyperframes lint", async () => {
+    const workDir = createTempDir("aivis-studio-brand-");
     const runDir = join(workDir, "run");
     const clip1Path = join(workDir, "clip_01.mp4");
     const clip2Path = join(workDir, "clip_02.mp4");
@@ -1055,10 +1075,10 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
       clip_id: id,
       rank,
       source_file_id: `src_${rank}`,
-      source_filename: `obmp_${rank}.mp4`,
+      source_filename: `showcase_${rank}.mp4`,
       source_subfolder: "raw",
-      source_relative_path: `raw/obmp_${rank}.mp4`,
-      detected_game_title: "Oblivion Multiplayer",
+      source_relative_path: `raw/showcase_${rank}.mp4`,
+      detected_game_title: "Sandbox Horizons",
       clip_relpath: `clips/${id}.mp4`,
       source_cut_start_sec: 0,
       source_action_start_sec: 1,
@@ -1071,8 +1091,8 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
       in_clip_action_start_sec: 1.0,
       in_clip_peak_sec: 3.0,
       in_clip_action_end_sec: 5.0,
-      headline: `OB:MP Beat ${rank}`,
-      visual_description: "Co-op keep building in Cyrodiil",
+      headline: `Showcase Beat ${rank}`,
+      visual_description: "Co-op keep building in open world",
       scenario_fit_rationale: "Showcase multiplayer sync",
       editorial_hook_tags: ["co-op"],
       pacing_curve: "escalating",
@@ -1106,10 +1126,10 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
       bundleRootDir: workDir,
       manifest: {
         schema_version: "1.0.0",
-        run_id: "test_obmp",
+        run_id: "test_brand_kit",
         created_at_utc: "2026-12-16T00:00:00Z",
         drive_root_folder_id: "local",
-        scenario_prompt: "OB:MP multiplayer showcase",
+        scenario_prompt: "Co-op sandbox showcase",
         deep_scan_used: false,
         total_source_videos: 1,
         all_videos_verified_100_percent: true,
@@ -1118,12 +1138,12 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
       resolvedClipPaths: { clip_01: clip1Path, clip_02: clip2Path },
     };
 
-    const brandKit = await loadBrandStyleKit(join(REPO_ROOT, "examples", "brands", "obmp"));
+    const brandKit = await loadBrandStyleKit(join(REPO_ROOT, "examples", "brands", "studio-dark"));
 
     const rawBlueprint: EditBlueprint = {
       schemaVersion: "1.0.0",
-      title: "OB:MP Co-Op Keep Showcase",
-      hookOneLiner: "Real-time multiplayer building in Cyrodiil.",
+      title: "Studio Dark Co-Op Showcase",
+      hookOneLiner: "Real-time multiplayer building in an open world.",
       narrativeGoal: "Highlight live multiplayer sync.",
       directorModel: "gemini-4-carbon",
       fps: 30,
@@ -1192,13 +1212,13 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
           position: "top_right",
           eyebrow: "LIVE CO-OP SYNC",
           headline: "SHARED KEEP BUILDER",
-          subtext: "Every stone syncs across players instantly",
+          subtext: "Every single stone block synchronizes across connected players instantaneously in real time",
           entranceAnimation: "slide_up",
         },
       ],
       graphicBadges: [],
       outroCta: {
-        headline: "JOIN THE OB:MP PLAYTEST",
+        headline: "JOIN THE PLAYTEST",
         subtext: "Link in description",
         durationSec: 2.2,
       },
@@ -1235,7 +1255,7 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
       masterAudioPath: null,
       masterAudioDurationSec: 0,
       allWordsTimeline: [
-        { id: "w0", text: "Oblivion", startSec: 0.3, endSec: 0.7 },
+        { id: "w0", text: "Sandbox", startSec: 0.3, endSec: 0.7 },
         { id: "w1", text: "multiplayer", startSec: 0.72, endSec: 1.2 },
         { id: "w2", text: "synced.", startSec: 1.25, endSec: 1.75 },
       ],
@@ -1265,13 +1285,16 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
     expect(verticalHtml).toContain("bottom: 384px;");
     expect(verticalHtml).toContain("margin-inline-start: 0.16em;");
 
-    // Top-right feature box placement, safe-zone opt-in & right accent bar
+    // Top-right feature box placement, concise truncated subtext, safe-zone opt-in & right accent bar
     expect(landscapeHtml).toContain("right:56px;top:48px;max-width:470px;");
     expect(verticalHtml).toContain("right:44px;top:148px;max-width:560px;");
     expect(landscapeHtml).toContain('class="hero-overlay-slot" data-layout-allow-safe-zone');
     expect(verticalHtml).toContain('class="hero-overlay-slot" data-layout-allow-safe-zone');
     expect(landscapeHtml).toContain("is-feature-box is-align-right");
     expect(landscapeHtml).toContain("border-right: 5px solid var(--accentColor, #D4AF63);");
+    expect(landscapeHtml).toContain('class="hero-subtext" data-layout-ignore');
+    expect(landscapeHtml).toContain("…");
+    expect(landscapeHtml).not.toContain("instantaneously in real time");
 
     // Top-left brand bug + centered outro + Studio variables
     expect(landscapeHtml).toContain('id="brand-bug" class="brand-bug" data-layout-ignore style="top:48px;left:56px;"');
@@ -1280,7 +1303,7 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
     expect(landscapeHtml).toContain('style="left:420px;top:300px;width:1080px;"');
     expect(landscapeHtml).toContain('"id":"color-ground"');
     expect(landscapeHtml).toContain('"id":"brandTag"');
-    expect(landscapeHtml).toContain("--obmp-gold: #D4AF63;");
+    expect(landscapeHtml).toContain("--studio-accent: #D4AF63;");
 
     // Live HyperFrames OSS linter passes with 0 errors and 0 warnings
     const runner = createOssHyperFramesRunner(config);
@@ -1298,7 +1321,7 @@ describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX prot
         {
           id: "ov_feat",
           customHtmlFragment:
-            "<section class=\"custom-card\"><div>OB:MP</div><h1>SHARED KEEP BUILDER</h1><p>Single card body.</p></section>",
+            "<section class=\"custom-card\"><div>STUDIO</div><h1>SHARED KEEP BUILDER</h1><p>Single card body.</p></section>",
         },
       ],
     });

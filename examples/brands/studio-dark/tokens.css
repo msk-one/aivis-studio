@@ -1,0 +1,24 @@
+/* Studio Dark — Offline-Safe Design Tokens Starter */
+:root {
+  --studio-bg: #0C0B0E;
+  --studio-surface: #17151C;
+  --studio-ink: #F3EAD8;
+  --studio-accent: #D4AF63;
+  --studio-accent-bright: #F5D78E;
+  --studio-ember: #E07A3A;
+  --studio-border: #3D3428;
+}
+
+.hero-overlay-anim.is-feature-box {
+  border-color: var(--studio-border, #3D3428);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.54);
+}
+
+.brand-bug {
+  border: 1px solid var(--studio-border, #3D3428);
+  background: rgba(12, 11, 14, 0.72);
+}
+
+.outro-card {
+  border-color: var(--studio-accent, #D4AF63);
+}

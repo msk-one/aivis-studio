@@ -115,10 +115,29 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
   const hyperframesSubmoduleDir = path.resolve(
     overrides.hyperframesSubmoduleDir ?? path.join(repoRoot, "submodules", "hyperframes"),
   );
-  const hyperframesCliBin = path.resolve(
-    overrides.hyperframesCliBin ??
-      path.join(hyperframesSubmoduleDir, "packages", "cli", "bin", "hyperframes.mjs"),
+  const submoduleCliBin = path.join(
+    hyperframesSubmoduleDir,
+    "packages",
+    "cli",
+    "bin",
+    "hyperframes.mjs",
   );
+  const submoduleCliBuilt = fs.existsSync(
+    path.join(hyperframesSubmoduleDir, "packages", "cli", "dist", "cli.js"),
+  );
+  const npmHyperframesCliBin = path.join(
+    repoRoot,
+    "node_modules",
+    "hyperframes",
+    "bin",
+    "hyperframes.mjs",
+  );
+  const defaultHyperframesCliBin = submoduleCliBuilt
+    ? submoduleCliBin
+    : fs.existsSync(npmHyperframesCliBin)
+      ? npmHyperframesCliBin
+      : submoduleCliBin;
+  const hyperframesCliBin = path.resolve(overrides.hyperframesCliBin ?? defaultHyperframesCliBin);
   const vendorAssetsDir = path.resolve(
     overrides.vendorAssetsDir ?? path.join(repoRoot, "assets", "vendor"),
   );

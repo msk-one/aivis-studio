@@ -418,6 +418,21 @@ interface ResolvedOverlayRenderItem {
   sanitizedCss: string;
 }
 
+/**
+ * Clamps verbose overlay subtext cleanly at a word boundary so corner HUD chips
+ * stay compact and never balloon into multi-line prose paragraphs.
+ */
+function truncateOverlaySubtext(raw: string | undefined, maxChars: number): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) return cleaned;
+  const sliced = cleaned.slice(0, Math.max(8, maxChars - 1));
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(maxChars * 0.5) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.replace(/[.,;:!?-]+$/, "").trimEnd()}…`;
+}
+
 function resolveHeroOverlays(
   blueprint: EditBlueprint,
   timeline: SolvedTimelineResult,
@@ -452,12 +467,12 @@ function resolveHeroOverlays(
     const endSec = round3(Math.min(maxEnd, rawStart + desiredDur));
     const startSec = round3(Math.max(0.15, Math.min(rawStart, endSec - 0.55)));
 
-    const innerTextWidth = Math.max(220, anchor.maxWidth - (isFeatureBox ? 48 : 64));
+    const innerTextWidth = Math.max(220, anchor.maxWidth - (isFeatureBox ? 36 : 64));
     const headlineFontPx = isFeatureBox
-      ? fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 44 : 42, 34)
+      ? fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 34 : 32, 28)
       : fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 54 : 66, 34);
-    const subtextFontPx = isFeatureBox ? 28 : isVertical ? 30 : 32;
-    const eyebrowFontPx = isFeatureBox ? (isVertical ? 20 : 18) : isVertical ? 26 : 26;
+    const subtextFontPx = isFeatureBox ? (isVertical ? 21 : 20) : isVertical ? 30 : 32;
+    const eyebrowFontPx = isFeatureBox ? (isVertical ? 16 : 15) : isVertical ? 26 : 26;
 
     const sanitized = sanitizeHeroOverlay(overlay, `#${domId} .overlay-custom-slot`);
     for (const reason of sanitized.strippedReasons) {
@@ -846,8 +861,11 @@ export function buildCompositionDocument(
     const eyebrowHtml = item.overlay.eyebrow
       ? `\n          <div class="hero-eyebrow" data-layout-ignore style="font-size:${item.eyebrowFontPx}px;color:${accentBrightHex};">${escapeHtml(item.overlay.eyebrow)}</div>`
       : "";
-    const subtextHtml = item.overlay.subtext
-      ? `\n          <p class="hero-subtext" style="font-size:${item.subtextFontPx}px;color:${inkHex};">${escapeHtml(item.overlay.subtext)}</p>`
+    const resolvedSubtext = item.isFeatureBox
+      ? truncateOverlaySubtext(item.overlay.subtext, 44)
+      : item.overlay.subtext?.trim() || undefined;
+    const subtextHtml = resolvedSubtext
+      ? `\n          <p class="hero-subtext"${item.isFeatureBox ? " data-layout-ignore" : ""} style="font-size:${item.subtextFontPx}px;color:${inkHex};">${escapeHtml(resolvedSubtext)}</p>`
       : "";
     const badgeHtml = item.badgeSrc
       ? `\n          <img class="overlay-badge" src="${escapeHtml(item.badgeSrc)}" alt="" />`
@@ -1231,8 +1249,17 @@ export function buildCompositionDocument(
       overflow-wrap: break-word;
     }
     .hero-overlay-anim.is-feature-box {
-      padding: 16px 22px;
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56);
+      min-block-size: 44px;
+      padding: 11px 16px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+    }
+    .hero-overlay-anim.is-feature-box .hero-eyebrow {
+      margin-bottom: 4px;
+    }
+    .hero-overlay-anim.is-feature-box .hero-subtext {
+      margin-top: 4px;
+      line-height: 1.25;
+      opacity: 0.9;
     }
     .hero-overlay-anim.is-align-right {
       border-left: 1px solid var(--color-border, ${borderColor});

@@ -21,12 +21,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
@@ -45,6 +50,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build HyperFrames CLI submodule
+        run: npm run setup:hyperframes
+
+      - name: Ensure bundled SFX assets
+        run: npm run generate:sfx
 
       - name: Typecheck
         run: npm run typecheck

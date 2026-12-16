@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72" role="img" aria-label="AIVIS Studio">
+  <defs>
+    <linearGradient id="aivis-accent-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="10" width="52" height="52" rx="14" fill="#0F172A" />
+  <rect x="13" y="17" width="38" height="38" rx="8" fill="none" stroke="url(#aivis-accent-light)" stroke-width="2.6" />
+  <polygon points="27,26 42,36 27,46" fill="#F8FAFC" />
+  <circle cx="21" cy="23" r="2.2" fill="#60A5FA" />
+  <circle cx="21" cy="49" r="2.2" fill="#A78BFA" />
+  <text x="74" y="45" fill="#0F172A" font-family="Space Grotesk, Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="34" font-weight="800" letter-spacing="-0.6">AIVIS</text>
+  <text x="180" y="45" fill="#475569" font-family="Space Grotesk, Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="34" font-weight="500" letter-spacing="-0.4">Studio</text>
+</svg>

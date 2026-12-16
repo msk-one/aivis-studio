@@ -1,9 +1,27 @@
 {
   "name": "aivis-studio",
   "version": "0.1.0",
-  "description": "CLI-first agentic gameplay editing & composition orchestrator built on HyperFrames and AIVIS Stage 1: compile dual 9:16 & 16:9 multi-track projects and -14 LUFS publish-ready MP4s.",
+  "description": "Open-source agentic video composition studio built on AIVIS and HyperFrames: compile dual 9:16 & 16:9 multi-track projects, brand style kits, visual QA, and -14 LUFS publish-ready MP4s.",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/msk-one/aivis-studio.git"
+  },
+  "homepage": "https://github.com/msk-one/aivis-studio#readme",
+  "bugs": {
+    "url": "https://github.com/msk-one/aivis-studio/issues"
+  },
+  "keywords": [
+    "aivis",
+    "hyperframes",
+    "video-editing",
+    "ai-video",
+    "gameplay",
+    "ffmpeg",
+    "agents",
+    "motion-graphics"
+  ],
   "bin": {
     "aivis-studio": "./dist/cli.js"
   },
@@ -16,10 +34,11 @@
     "test": "vitest run",
     "dev": "tsx src/cli.ts",
     "generate:sfx": "tsx scripts/generate-sfx.ts",
+    "setup:hyperframes": "bun install --cwd submodules/hyperframes && bun run --cwd submodules/hyperframes build",
     "start": "node dist/cli.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "latest",
+    "@anthropic-ai/sdk": "^1.21.0",
     "@fontsource/anton": "^5.2.5",
     "@fontsource/inter": "^5.2.5",
     "@fontsource/space-grotesk": "^5.2.5",
@@ -28,13 +47,13 @@
     "commander": "^13.1.0",
     "dotenv": "^16.4.7",
     "gsap": "^3.14.2",
-    "openai": "latest",
-    "zod": "^3.24.2"
+    "openai": "^7.74.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^3.1.1"
+    "vitest": "^5.1.2"
   }
 }

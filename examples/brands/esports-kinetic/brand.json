@@ -1,0 +1,25 @@
+{
+  "brandName": "Apex Kinetic",
+  "watermarkTag": "APEX",
+  "theme": {
+    "groundHex": "#090D16",
+    "surfaceHex": "#131B2E",
+    "inkHex": "#F8FAFC",
+    "accentHex": "#FF4D2D",
+    "accentBrightHex": "#FFD166",
+    "borderHex": "#2A3650",
+    "displayFont": "Anton",
+    "bodyFont": "Inter",
+    "captionStyle": "kinetic_slam",
+    "vignetteOpacity": 0.14,
+    "grainOpacity": 0.02,
+    "cardRadiusPx": 10
+  },
+  "captions": {
+    "burnIn9x16": true,
+    "burnIn16x9": false,
+    "variant": "glass_pill",
+    "verticalBottomPct": 20
+  },
+  "editorialGuidelines": "High-energy esports and competitive highlight style. Open directly on impact at Frame 0, use tight 2-3 word top-right HUD callout chips for key stats, and pair sharp whip-pan or chromatic-split cuts with beat-synced zoom punches."
+}

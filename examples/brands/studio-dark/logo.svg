@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 186 48" width="186" height="48" role="img" aria-label="Studio Dark">
+  <defs>
+    <linearGradient id="studio-gold-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5D78E" />
+      <stop offset="55%" stop-color="#D4AF63" />
+      <stop offset="100%" stop-color="#9A7835" />
+    </linearGradient>
+  </defs>
+  <g fill="none" fill-rule="evenodd">
+    <path d="M24 4 L40 13 L40 31 L24 44 L8 31 L8 13 Z" fill="#17151C" stroke="url(#studio-gold-grad)" stroke-width="2.2" stroke-linejoin="round" />
+    <path d="M24 11 L33 24 L24 37 L15 24 Z" fill="none" stroke="#F5D78E" stroke-width="1.8" stroke-linejoin="round" />
+    <circle cx="24" cy="24" r="3.4" fill="#D4AF63" />
+  </g>
+  <text x="52" y="32" fill="#F3EAD8" font-family="Space Grotesk, Inter, sans-serif" font-size="22" font-weight="700" letter-spacing="2.4">STUDIO</text>
+</svg>

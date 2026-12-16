@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 48" width="156" height="48" role="img" aria-label="Apex Kinetic">
+  <g fill="none" fill-rule="evenodd">
+    <polygon points="24,6 42,40 6,40" fill="#131B2E" stroke="#FF4D2D" stroke-width="2.4" stroke-linejoin="round" />
+    <polygon points="24,16 32,34 16,34" fill="#FFD166" />
+  </g>
+  <text x="52" y="33" fill="#F8FAFC" font-family="Anton, Space Grotesk, sans-serif" font-size="26" font-weight="400" letter-spacing="2">APEX</text>
+</svg>

@@ -1,6 +1,8 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { sanitizeOverlayHtml } from "../compiler/overlay-sanitizer.js";
+import { ensureWithinDirectory } from "../security.js";
 import type {
   BrandFontAsset,
   BrandStyleKit,
@@ -11,6 +13,7 @@ import type {
 const HEX6_RE = /^#[0-9a-fA-F]{6}$/;
 const HEX3_RE = /^#[0-9a-fA-F]{3}$/;
 const MAX_INLINE_SVG_BYTES = 24 * 1024;
+const MAX_STYLE_TEXT_FILE_BYTES = 512 * 1024;
 const MAX_EDITORIAL_GUIDELINES_CHARS = 2500;
 
 const IGNORED_DIRS = new Set([
@@ -201,24 +204,50 @@ function walkFilesUpToDepth(rootDir: string, maxDepth = 2): string[] {
     entries.sort((a, b) => a.localeCompare(b));
     for (const entry of entries) {
       const fullPath = path.join(dir, entry);
-      let stat;
+      let lstat;
       try {
-        stat = statSync(fullPath);
+        lstat = lstatSync(fullPath);
       } catch {
         continue;
       }
-      if (stat.isDirectory()) {
+      // Never follow symlinks inside untrusted brand kits to prevent host file disclosure.
+      if (lstat.isSymbolicLink()) {
+        continue;
+      }
+      let safePath: string;
+      try {
+        safePath = ensureWithinDirectory(rootDir, fullPath);
+      } catch {
+        continue;
+      }
+      if (lstat.isDirectory()) {
         if (depth < maxDepth && !IGNORED_DIRS.has(entry.toLowerCase())) {
-          visit(fullPath, depth + 1);
+          visit(safePath, depth + 1);
         }
-      } else if (stat.isFile()) {
-        results.push(fullPath);
+      } else if (lstat.isFile()) {
+        results.push(safePath);
       }
     }
   }
 
   visit(rootDir, 0);
   return results;
+}
+
+async function readBoundedTextFile(
+  filePath: string,
+  strictSingleFile: boolean,
+): Promise<string | null> {
+  const fileStat = statSync(filePath);
+  if (fileStat.size > MAX_STYLE_TEXT_FILE_BYTES) {
+    if (strictSingleFile) {
+      throw new Error(
+        `Brand style file "${filePath}" exceeds maximum allowed size (${MAX_STYLE_TEXT_FILE_BYTES} bytes).`,
+      );
+    }
+    return null;
+  }
+  return readFile(filePath, "utf8");
 }
 
 function isSafeCssVarValue(value: string): boolean {
@@ -558,11 +587,16 @@ function sanitizeInlineSvg(rawSvg: string): string | undefined {
     .replace(/\s+xmlns(?::[a-z0-9_-]+)?\s*=\s*(?:"http:\/\/www\.w3\.org\/[^"]*"|'http:\/\/www\.w3\.org\/[^']*')/gi, "")
     .trim();
 
-  if (/javascript\s*:|https?:\/\/|<iframe\b|<object\b|<foreignObject\b/i.test(cleaned)) {
+  if (
+    /javascript\s*:|vbscript\s*:|data\s*:|https?:\/\/|<iframe\b|<object\b|<foreignObject\b|<embed\b|<use\b/i.test(
+      cleaned,
+    )
+  ) {
     return undefined;
   }
 
-  return /^<svg\b[\s\S]*<\/svg>$/i.test(cleaned) ? cleaned : undefined;
+  const sanitized = sanitizeOverlayHtml(cleaned).html.trim();
+  return /^<svg\b[\s\S]*<\/svg>$/i.test(sanitized) ? sanitized : undefined;
 }
 
 function markdownPriority(filePath: string): number {
@@ -789,7 +823,8 @@ export async function loadBrandStyleKit(stylePath: string): Promise<BrandStyleKi
   // 1. Parse Markdown files (frontmatter gets highest priority; prose collected for guidelines).
   const markdownBodies: string[] = [];
   for (const mdFile of mdFiles) {
-    const raw = await readFile(mdFile, "utf8");
+    const raw = await readBoundedTextFile(mdFile, !stat.isDirectory());
+    if (raw === null) continue;
     const { data, body } = parseSimpleYamlFrontmatter(raw);
     if (Object.keys(data).length > 0) {
       applyStructuredConfigMap(data, state, false);
@@ -803,7 +838,8 @@ export async function loadBrandStyleKit(stylePath: string): Promise<BrandStyleKi
 
   // 2. Parse JSON token / brand files.
   for (const jsonFile of jsonFiles) {
-    const raw = await readFile(jsonFile, "utf8");
+    const raw = await readBoundedTextFile(jsonFile, !stat.isDirectory());
+    if (raw === null) continue;
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -840,12 +876,13 @@ export async function loadBrandStyleKit(stylePath: string): Promise<BrandStyleKi
   const htmlProseBlocks: string[] = [];
 
   for (const cssFile of cssFiles) {
-    const raw = await readFile(cssFile, "utf8");
-    rawCssBlocks.push(raw);
+    const raw = await readBoundedTextFile(cssFile, !stat.isDirectory());
+    if (raw !== null) rawCssBlocks.push(raw);
   }
 
   for (const htmlFile of htmlFiles) {
-    const raw = await readFile(htmlFile, "utf8");
+    const raw = await readBoundedTextFile(htmlFile, !stat.isDirectory());
+    if (raw === null) continue;
     const extracted = extractHtmlStyleAndText(raw);
     if (!htmlFallbackTitle && extracted.title) {
       htmlFallbackTitle = extracted.title;
