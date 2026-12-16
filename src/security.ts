@@ -8,6 +8,12 @@ const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> =
   { pattern: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED_ANTHROPIC_KEY]" },
   // OpenAI & generic sk- keys (including sk-proj-, sk-svcacct-, etc.)
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED_SK_KEY]" },
+  // ElevenLabs API keys (sk_<hex> or xi-api-key header)
+  { pattern: /\bsk_[A-Za-z0-9]{20,}\b/g, replacement: "[REDACTED_ELEVENLABS_KEY]" },
+  {
+    pattern: /(xi-api-key\s*[:=]\s*)[^\s"',;&]+/gi,
+    replacement: "$1[REDACTED_ELEVENLABS_KEY]",
+  },
   // Authorization Bearer tokens
   {
     pattern: /(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
@@ -175,8 +181,8 @@ export function sanitizeFilenameSafe(name: string, maxLen = 80): string {
 }
 
 /**
- * Returns a cloned environment object with every `HEYGEN_*` key and `HYPERFRAMES_API_KEY`
- * removed (case-insensitively on Windows-style env keys) to enforce strict OSS-only execution.
+ * Returns a cloned environment object with `HEYGEN_*` and `HYPERFRAMES_API_KEY` removed
+ * when running in local-only mode (`HYPERFRAMES_MODE=local`).
  */
 export function stripHeygenEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};

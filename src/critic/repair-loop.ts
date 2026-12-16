@@ -104,6 +104,7 @@ async function evaluateSingleFormat(params: {
   ossRunner: CriticOssRunnerLike;
   config: StudioConfig;
   snapshotDir: string;
+  director: StudioDirector;
   decisionClient?: DecisionClientLike;
 }): Promise<{
   lint: HyperFramesLintResult;
@@ -112,7 +113,7 @@ async function evaluateSingleFormat(params: {
   critic: CriticEvaluation;
   passed: boolean;
 }> {
-  const { project, blueprint, ossRunner, config, snapshotDir, decisionClient } = params;
+  const { project, blueprint, ossRunner, config, snapshotDir, director, decisionClient } = params;
   await mkdir(snapshotDir, { recursive: true });
 
   const lint = await ossRunner.lint(project.projectDir);
@@ -131,6 +132,7 @@ async function evaluateSingleFormat(params: {
     snapshot,
     config,
     decisionClient,
+    director,
   });
 
   const passed =
@@ -210,6 +212,7 @@ export async function runCriticRepairLoop(
       ossRunner,
       config,
       snapshotDir: path.join(snapshotRoot, iterLabel, "9x16"),
+      director,
       decisionClient,
     });
 
@@ -219,6 +222,7 @@ export async function runCriticRepairLoop(
       ossRunner,
       config,
       snapshotDir: path.join(snapshotRoot, iterLabel, "16x9"),
+      director,
       decisionClient,
     });
 

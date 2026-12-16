@@ -2,11 +2,13 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
   EditBlueprint,
+  ScheduledSfxCue,
   SfxKind,
   SolvedTimelineScene,
   SynthesizedVoiceClip,
 } from "../types/core.js";
-import { probeMediaDurationSec, probeMediaHasAudio, runFfmpeg } from "./tts.js";
+import { SFX_SPECS } from "./sfx.js";
+import { probeMediaDurationSec, probeMediaHasAudio, runFfmpeg } from "./voice.js";
 
 export interface ScheduledSfxEvent {
   kind: SfxKind;
@@ -147,6 +149,51 @@ export function scheduleSfxEvents(
   }
 
   return deduped;
+}
+
+/**
+ * Resolve scheduled SFX events with exact probed WAV durations and discrete asset metadata
+ * so HyperFrames Studio can place each SFX hit on its own `<audio>` timeline track lane.
+ */
+export async function buildScheduledSfxCues(
+  blueprint: EditBlueprint,
+  solvedScenes: SolvedTimelineScene[],
+  sfxPaths: Partial<Record<SfxKind, string>>,
+  totalDurationSec: number,
+): Promise<ScheduledSfxCue[]> {
+  const events = scheduleSfxEvents(blueprint, solvedScenes, sfxPaths, totalDurationSec);
+  if (events.length === 0) return [];
+
+  const durationCache = new Map<string, number>();
+  const cues: ScheduledSfxCue[] = [];
+
+  for (let idx = 0; idx < events.length; idx++) {
+    const evt = events[idx];
+    if (!evt) continue;
+
+    let dur = durationCache.get(evt.audioPath);
+    if (dur === undefined) {
+      try {
+        dur = await probeMediaDurationSec(evt.audioPath);
+      } catch {
+        dur = SFX_SPECS[evt.kind]?.durationSec ?? 0.5;
+      }
+      durationCache.set(evt.audioPath, dur);
+    }
+
+    cues.push({
+      id: `sfx_${String(idx + 1).padStart(3, "0")}`,
+      kind: evt.kind,
+      audioPath: evt.audioPath,
+      relAssetName: path.basename(evt.audioPath),
+      startSec: evt.timeSec,
+      durationSec: Number(dur.toFixed(4)),
+      volume: evt.volume,
+      reason: evt.reason,
+    });
+  }
+
+  return cues;
 }
 
 /**

@@ -46,11 +46,13 @@ afterEach(() => {
 });
 
 describe("Security utilities", () => {
-  it("redacts Google, Anthropic, OpenAI, Bearer, header, and custom secrets", () => {
+  it("redacts Google, Anthropic, OpenAI, ElevenLabs (sk_ & xi-api-key), Bearer, header, and custom secrets", () => {
     const sample = [
       "google=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456",
       "anthropic=sk-ant-api03-1234567890abcdefghij",
       "openai=sk-proj-1234567890abcdefghijklmnop",
+      "elevenlabs=sk_0123456789abcdef0123456789abcdef",
+      "xi-api-key: el_header_secret_9876543210",
       "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig",
       "x-goog-api-key: supersecretgoogkeyvalue",
       "custom=my-ultra-secret-token-999",
@@ -60,12 +62,16 @@ describe("Security utilities", () => {
     expect(scrubbed).not.toContain("AIzaSy");
     expect(scrubbed).not.toContain("sk-ant-");
     expect(scrubbed).not.toContain("sk-proj-");
+    expect(scrubbed).not.toContain("sk_0123456789abcdef");
+    expect(scrubbed).not.toContain("el_header_secret_9876543210");
     expect(scrubbed).not.toContain("eyJhbGciOi");
     expect(scrubbed).not.toContain("supersecretgoogkeyvalue");
     expect(scrubbed).not.toContain("my-ultra-secret-token-999");
     expect(scrubbed).toContain("[REDACTED_GOOGLE_KEY]");
     expect(scrubbed).toContain("[REDACTED_ANTHROPIC_KEY]");
     expect(scrubbed).toContain("[REDACTED_SK_KEY]");
+    expect(scrubbed).toContain("[REDACTED_ELEVENLABS_KEY]");
+    expect(scrubbed).toContain("xi-api-key: [REDACTED_ELEVENLABS_KEY]");
     expect(scrubbed).toContain("[REDACTED_BEARER]");
     expect(scrubbed).toContain("[REDACTED_SECRET]");
   });
@@ -134,11 +140,17 @@ describe("Studio config loading & validation", () => {
   it("applies defaults, normalizes model aliases, masks API keys, and validates keys", () => {
     const cfg = loadStudioConfig({
       directorModel: "gemini-4-carbon",
+      hyperframesMode: "local",
+      ttsProvider: "auto",
+      elevenlabsApiKey: "sk_0123456789abcdef0123456789abcdef",
+      heygenApiKey: "",
       geminiApiKey: "AIzaSyTestKey12345678901234567890",
       openaiApiKey: "",
       anthropicApiKey: "",
     });
     expect(cfg.defaultFps).toBe(60);
+    expect(cfg.hyperframesMode).toBe("local");
+    expect(cfg.ttsProvider).toBe("auto");
     expect(cfg.criticPassCompositeThreshold).toBe(82);
     expect(cfg.criticMinCriterionThreshold).toBe(75);
     expect(cfg.maxRepairIterations).toBe(3);
@@ -149,6 +161,9 @@ describe("Studio config loading & validation", () => {
     const summary = safeConfigSummary(cfg);
     expect(summary.geminiApiKey).not.toContain("TestKey");
     expect(summary.geminiApiKey).toContain("AIza");
+    expect(summary.elevenlabsApiKey).not.toContain("0123456789abcdef");
+    expect(summary.elevenlabsApiKey).toContain("sk_0");
+    expect(summary.heygenApiKey).toBe("<unset>");
     expect(summary.openaiApiKey).toBe("<unset>");
 
     expect(() => validateApiKeyForDirector(cfg)).not.toThrow();
@@ -327,7 +342,7 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
       runId: "run_test",
       createdAtUtc: "2026-12-16T00:00:00Z",
       directorModel: "gemini-4-carbon",
-      ossOnlyVerified: true,
+      hyperframesMode: "local",
       overallPassed: true,
       vertical: formatQa,
       landscape: {
@@ -336,7 +351,13 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
         postVerify: { ...formatQa.postVerify, format: "16x9", width: 1920, height: 1080 },
       },
     });
-    expect(cert.ossOnlyVerified).toBe(true);
+    expect(cert.hyperframesMode).toBe("local");
+
+    const heygenCert = QaCertificateSchema.parse({
+      ...cert,
+      hyperframesMode: "heygen",
+    });
+    expect(heygenCert.hyperframesMode).toBe("heygen");
   });
 
   it("blocks leading-hyphen inputSource flag injection and path-traversal clip_relpath in bridge", async () => {

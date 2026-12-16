@@ -5,6 +5,7 @@ import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
   ClipMediaPrep,
+  CriticEvaluation,
   DirectorModelId,
   DirectorPlanInput,
   EditBlueprint,
@@ -12,6 +13,7 @@ import type {
   StudioDirector,
 } from "../types/core.js";
 import {
+  buildCriticEvaluationPrompt,
   buildDiagnoseAndPatchPrompt,
   buildDirectorSystemPrompt,
   buildPlanEditPrompt,
@@ -19,13 +21,17 @@ import {
 } from "./prompts.js";
 import {
   BLUEPRINT_PATCH_JSON_SCHEMA,
+  CRITIC_EVALUATION_JSON_SCHEMA,
   EDIT_BLUEPRINT_JSON_SCHEMA,
   PUBLISH_COPY_JSON_SCHEMA,
   extractJsonObject,
   sanitizeAndValidateBlueprint,
+  selectCriticSnapshotImagePaths,
   validateBlueprintPatch,
+  validateDirectorCriticEvaluation,
   validatePublishCopy,
   type DiagnoseAndPatchInput,
+  type EvaluateSnapshotsDirectorInput,
   type GeneratePublishCopyInput,
 } from "./types.js";
 
@@ -336,6 +342,64 @@ export class AstraStudioDirector implements StudioDirector {
         this.apiKey ? [this.apiKey] : undefined,
       );
       throw new Error(`AstraStudioDirector.generatePublishCopy failed: ${msg}`);
+    }
+  }
+
+  public async evaluateSnapshots(
+    input: EvaluateSnapshotsDirectorInput,
+  ): Promise<CriticEvaluation> {
+    try {
+      const userContent: Array<Record<string, unknown>> = [
+        {
+          type: "input_text",
+          text: buildCriticEvaluationPrompt(input),
+        },
+      ];
+
+      for (const imgPath of selectCriticSnapshotImagePaths(input.snapshot)) {
+        if (!imgPath || !fs.existsSync(imgPath)) continue;
+        userContent.push({
+          type: "input_text",
+          text: `Rendered snapshot (${input.format}): ${path.basename(imgPath)}`,
+        });
+        userContent.push({
+          type: "input_image",
+          image_url: toImageDataUri(imgPath),
+          detail: "high",
+        });
+      }
+
+      // Stateless evaluation turn (does not overwrite lastResponseId used by diagnoseAndPatch).
+      const response = await this.client.responses.create({
+        model: ASTRA_API_MODEL,
+        instructions: buildDirectorSystemPrompt(this.modelId),
+        reasoning: { effort: "high" },
+        input: [
+          {
+            role: "user",
+            type: "message",
+            content: userContent,
+          },
+        ],
+        text: {
+          format: {
+            type: "json_schema",
+            name: "critic_evaluation",
+            strict: false,
+            schema: CRITIC_EVALUATION_JSON_SCHEMA,
+          },
+        },
+      });
+
+      const text = extractResponseText(response);
+      const parsedJson = extractJsonObject(text);
+      return validateDirectorCriticEvaluation(parsedJson, input);
+    } catch (err) {
+      const msg = redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        this.apiKey ? [this.apiKey] : undefined,
+      );
+      throw new Error(`AstraStudioDirector.evaluateSnapshots failed: ${msg}`);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   BlueprintPatchSchema,
   EditBlueprintSchema,
@@ -9,7 +10,9 @@ import {
   type BlueprintPatch,
   type CatalogClip,
   type ClipMediaPrep,
+  type CompiledProjectInfo,
   type CriticEvaluation,
+  type CriticRubricScore,
   type DirectorModelId,
   type DirectorPlanInput,
   type EditBlueprint,
@@ -17,6 +20,8 @@ import {
   type HyperFramesLintResult,
   type PublishCopy,
   type ScenePlan,
+  type SnapshotCaptureResult,
+  type StudioConfig,
   type StudioDirector,
 } from "../types/core.js";
 
@@ -49,6 +54,14 @@ export interface DiagnoseAndPatchInput {
 export interface GeneratePublishCopyInput {
   blueprint: EditBlueprint;
   manifest: DirectorPlanInput["manifest"];
+}
+
+export interface EvaluateSnapshotsDirectorInput {
+  format: AspectFormat;
+  project: CompiledProjectInfo;
+  blueprint: EditBlueprint;
+  snapshot: SnapshotCaptureResult;
+  config: StudioConfig;
 }
 
 // ---------------------------------------------------------------------------
@@ -357,6 +370,31 @@ export const PUBLISH_COPY_JSON_SCHEMA: Record<string, unknown> = {
   },
 };
 
+export const CRITIC_EVALUATION_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "hookVisualImpact",
+    "typographyLegibilityAndContrast",
+    "safeZoneCompliance",
+    "focalFramingAccuracy",
+    "visualAestheticCohesion",
+    "artifactAndClippingFree",
+    "meanConfidence",
+    "notes",
+  ],
+  properties: {
+    hookVisualImpact: { type: "number" },
+    typographyLegibilityAndContrast: { type: "number" },
+    safeZoneCompliance: { type: "number" },
+    focalFramingAccuracy: { type: "number" },
+    visualAestheticCohesion: { type: "number" },
+    artifactAndClippingFree: { type: "number" },
+    meanConfidence: { type: "number" },
+    notes: { type: "array", items: { type: "string" } },
+  },
+};
+
 // ---------------------------------------------------------------------------
 // JSON Parsing & Blueprint Timing / Bounds Sanitization
 // ---------------------------------------------------------------------------
@@ -583,5 +621,131 @@ export function validatePublishCopy(raw: unknown): PublishCopy {
       const cleaned = tag.trim().replace(/\s+/g, "");
       return cleaned.startsWith("#") ? cleaned : `#${cleaned}`;
     }),
+  };
+}
+
+const RawDirectorCriticSchema = z.object({
+  hookVisualImpact: z.number(),
+  typographyLegibilityAndContrast: z.number(),
+  safeZoneCompliance: z.number(),
+  focalFramingAccuracy: z.number(),
+  visualAestheticCohesion: z.number(),
+  artifactAndClippingFree: z.number(),
+  meanConfidence: z.number(),
+  notes: z.array(z.string()).default([]),
+});
+
+const DIRECTOR_CRITIC_WEIGHTS: ReadonlyArray<{
+  key: string;
+  field: keyof Omit<CriticRubricScore, "compositeScore" | "meanConfidence">;
+  weight: number;
+}> = [
+  { key: "hook_visual_impact", field: "hookVisualImpact", weight: 0.2 },
+  {
+    key: "typography_legibility_and_contrast",
+    field: "typographyLegibilityAndContrast",
+    weight: 0.2,
+  },
+  { key: "safe_zone_compliance", field: "safeZoneCompliance", weight: 0.18 },
+  { key: "focal_framing_accuracy", field: "focalFramingAccuracy", weight: 0.16 },
+  { key: "visual_aesthetic_cohesion", field: "visualAestheticCohesion", weight: 0.13 },
+  { key: "artifact_and_clipping_free", field: "artifactAndClippingFree", weight: 0.13 },
+];
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * Selects the contact sheet (when present) plus up to `maxFrames` evenly-sampled frame paths
+ * for multimodal Director visual critic inspection.
+ */
+export function selectCriticSnapshotImagePaths(
+  snapshot: SnapshotCaptureResult,
+  maxFrames = 6,
+): string[] {
+  const paths: string[] = [];
+  if (snapshot.contactSheetPath) {
+    paths.push(snapshot.contactSheetPath);
+  }
+  const framePaths = snapshot.framePaths;
+  if (framePaths.length <= maxFrames) {
+    for (const fp of framePaths) {
+      if (fp && !paths.includes(fp)) paths.push(fp);
+    }
+  } else {
+    for (let i = 0; i < maxFrames; i++) {
+      const idx = Math.round((i * (framePaths.length - 1)) / (maxFrames - 1));
+      const fp = framePaths[idx];
+      if (fp && !paths.includes(fp)) paths.push(fp);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Validates raw Director critic JSON and computes weighted `compositeScore`, `failingCriteria`,
+ * and `passed` identically to `src/critic/rubric.ts`.
+ */
+export function validateDirectorCriticEvaluation(
+  raw: unknown,
+  input: EvaluateSnapshotsDirectorInput,
+): CriticEvaluation {
+  const parsed = RawDirectorCriticSchema.parse(raw);
+
+  const clampedScores: Omit<CriticRubricScore, "compositeScore" | "meanConfidence"> = {
+    hookVisualImpact: round1(clamp(parsed.hookVisualImpact, 0, 100)),
+    typographyLegibilityAndContrast: round1(clamp(parsed.typographyLegibilityAndContrast, 0, 100)),
+    safeZoneCompliance: round1(clamp(parsed.safeZoneCompliance, 0, 100)),
+    focalFramingAccuracy: round1(clamp(parsed.focalFramingAccuracy, 0, 100)),
+    visualAestheticCohesion: round1(clamp(parsed.visualAestheticCohesion, 0, 100)),
+    artifactAndClippingFree: round1(clamp(parsed.artifactAndClippingFree, 0, 100)),
+  };
+
+  let weightedComposite = 0;
+  const failingCriteria: string[] = [];
+  for (const { key, field, weight } of DIRECTOR_CRITIC_WEIGHTS) {
+    const val = clampedScores[field];
+    weightedComposite += val * weight;
+    if (val < input.config.criticMinCriterionThreshold) {
+      failingCriteria.push(key);
+    }
+  }
+
+  const compositeScore = round1(weightedComposite);
+  const meanConfidence = round3(clamp(parsed.meanConfidence, 0, 1));
+  const passed =
+    compositeScore >= input.config.criticPassCompositeThreshold && failingCriteria.length === 0;
+
+  const notes = [...parsed.notes.map((n) => n.trim()).filter(Boolean)];
+  if (!passed) {
+    if (compositeScore < input.config.criticPassCompositeThreshold) {
+      notes.push(
+        `Composite score ${compositeScore.toFixed(1)} is below threshold ${input.config.criticPassCompositeThreshold}.`,
+      );
+    }
+    if (failingCriteria.length > 0) {
+      notes.push(
+        `Criteria below floor (${input.config.criticMinCriterionThreshold}): ${failingCriteria.join(", ")}.`,
+      );
+    }
+  } else {
+    notes.push(
+      `PASSED visual critic (${input.format}): composite ${compositeScore.toFixed(1)} >= ${input.config.criticPassCompositeThreshold}, all 6 criteria >= ${input.config.criticMinCriterionThreshold}.`,
+    );
+  }
+
+  return {
+    format: input.format,
+    passed,
+    scores: {
+      ...clampedScores,
+      compositeScore,
+      meanConfidence,
+    },
+    failingCriteria,
+    notes,
+    contactSheetPath: input.snapshot.contactSheetPath,
+    framePaths: input.snapshot.framePaths,
   };
 }

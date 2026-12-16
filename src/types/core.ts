@@ -6,6 +6,12 @@
 
 export type DirectorModelId = "gemini-4-carbon" | "astra-6.3" | "fable-5.2";
 
+export type HyperFramesMode = "local" | "heygen";
+
+export type TtsProviderId = "auto" | "elevenlabs" | "heygen" | "none";
+
+export type RenderTarget = "local" | "cloud";
+
 export type AspectFormat = "9x16" | "16x9";
 
 export type VerticalFramingMode = "focal_crop" | "facecam_split" | "cinema_hud_card";
@@ -320,6 +326,13 @@ export interface StudioDirector {
     blueprint: EditBlueprint;
     manifest: Stage1Manifest;
   }): Promise<PublishCopy>;
+  evaluateSnapshots?(input: {
+    format: AspectFormat;
+    project: CompiledProjectInfo;
+    blueprint: EditBlueprint;
+    snapshot: SnapshotCaptureResult;
+    config: StudioConfig;
+  }): Promise<CriticEvaluation>;
 }
 
 // ---------------------------------------------------------------------------
@@ -362,12 +375,24 @@ export interface SynthesizedVoiceClip {
   words: WordTimestamp[];
 }
 
+export interface ScheduledSfxCue {
+  id: string;
+  kind: SfxKind;
+  audioPath: string;
+  relAssetName: string;
+  startSec: number;
+  durationSec: number;
+  volume: number;
+  reason: "transition" | "peak" | "overlay_entrance";
+}
+
 export interface SynthesizedMediaBundle {
   voiceClips: SynthesizedVoiceClip[];
   bgmPath: string | null;
   bgmDurationSec: number;
   badgeAssetPaths: Record<string, string>;
   sfxPaths: Record<SfxKind, string>;
+  sfxCues?: ScheduledSfxCue[];
   masterAudioPath: string | null;
   masterAudioDurationSec: number;
   allWordsTimeline: WordTimestamp[];
@@ -535,7 +560,7 @@ export interface QaCertificate {
   runId: string;
   createdAtUtc: string;
   directorModel: DirectorModelId;
-  ossOnlyVerified: true;
+  hyperframesMode: HyperFramesMode;
   overallPassed: boolean;
   vertical: {
     lint: HyperFramesLintResult;
@@ -576,6 +601,16 @@ export interface StudioConfig {
   vendorAssetsDir: string;
   sfxAssetsDir: string;
   directorModel: DirectorModelId;
+  hyperframesMode: HyperFramesMode;
+  hyperframesCreditLimit?: number;
+  ttsProvider: TtsProviderId;
+  elevenlabsApiKey?: string;
+  elevenlabsVoiceId: string;
+  elevenlabsModelId: string;
+  heygenApiKey?: string;
+  heygenVoiceId?: string;
+  bgmFilePath?: string;
+  generativeGraphics: boolean;
   geminiApiKey?: string;
   openaiApiKey?: string;
   anthropicApiKey?: string;

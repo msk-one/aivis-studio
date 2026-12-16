@@ -6,9 +6,13 @@ export {
 
 export {
   buildCompositionDocument,
+  buildVolumeDuckingAutomation,
   type BuildCompositionHtmlInput,
   type BuiltCompositionDocument,
+  type CompiledBgmTrackRef,
   type CompiledMediaAssetRefs,
+  type CompiledSfxTrackRef,
+  type CompiledVoiceTrackRef,
   type FormatVisualTweaks,
 } from "./dom-builder.js";
 

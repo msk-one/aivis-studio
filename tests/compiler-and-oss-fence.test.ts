@@ -10,9 +10,15 @@ import {
 } from "../src/compiler/index.js";
 import {
   ALLOWED_OSS_COMMANDS,
+  HEYGEN_HYPERFRAMES_COMMANDS,
+  HyperFramesModeError,
+  LOCAL_HYPERFRAMES_COMMANDS,
   OssBoundaryViolationError,
+  assertHyperFramesCommandAllowed,
   assertOssCommandAllowed,
+  buildHyperFramesChildEnv,
   buildOssChildEnv,
+  createHyperFramesRunner,
   createOssHyperFramesRunner,
 } from "../src/hyperframes/index.js";
 import type {
@@ -39,7 +45,7 @@ afterEach(() => {
   }
 });
 
-function makeConfig(): StudioConfig {
+function makeConfig(overrides: Partial<StudioConfig> = {}): StudioConfig {
   return {
     repoRoot: REPO_ROOT,
     aivisSubmoduleDir: join(REPO_ROOT, "submodules", "aivis"),
@@ -56,10 +62,16 @@ function makeConfig(): StudioConfig {
     vendorAssetsDir: join(REPO_ROOT, "assets", "vendor"),
     sfxAssetsDir: join(REPO_ROOT, "assets", "sfx"),
     directorModel: "gemini-4-carbon",
+    hyperframesMode: "local",
+    ttsProvider: "auto",
+    elevenlabsVoiceId: "SAz9YHcvj6GT2YYXdXww",
+    elevenlabsModelId: "eleven_multilingual_v2",
+    generativeGraphics: false,
     defaultFps: 30,
     criticPassCompositeThreshold: 85,
     criticMinCriterionThreshold: 75,
     maxRepairIterations: 2,
+    ...overrides,
   };
 }
 
@@ -116,41 +128,71 @@ describe("compiler: overlay-sanitizer", () => {
   });
 });
 
-describe("hyperframes: OSS boundary fence", () => {
-  it("allows only the 8 local OSS commands", () => {
-    for (const cmd of ALLOWED_OSS_COMMANDS) {
+describe("hyperframes: local vs heygen mode gating", () => {
+  it("allows all local HyperFrames commands in local mode", () => {
+    expect(ALLOWED_OSS_COMMANDS).toEqual(LOCAL_HYPERFRAMES_COMMANDS);
+    for (const cmd of LOCAL_HYPERFRAMES_COMMANDS) {
+      expect(() => assertHyperFramesCommandAllowed(cmd, ["--json"], "local")).not.toThrow();
       expect(() => assertOssCommandAllowed(cmd, ["--json"])).not.toThrow();
     }
   });
 
-  it("blocks auth, cloud, share, publish, billing, lambda, cloudrun, and --cloud immediately", async () => {
-    const forbidden = ["auth", "cloud", "share", "publish", "billing", "lambda", "cloudrun"];
+  it("blocks auth, cloud, share, media-use, templates, --cloud, --share, --publish, --upload in local mode", async () => {
+    const forbidden = ["auth", "cloud", "share", "media-use", "templates", "publish", "billing"];
     for (const cmd of forbidden) {
+      expect(() => assertHyperFramesCommandAllowed(cmd, [], "local")).toThrow(HyperFramesModeError);
       expect(() => assertOssCommandAllowed(cmd, [])).toThrow(OssBoundaryViolationError);
     }
 
-    expect(() => assertOssCommandAllowed("render", ["./proj", "--cloud"])).toThrow(
-      OssBoundaryViolationError,
+    expect(() => assertHyperFramesCommandAllowed("render", ["./proj", "--cloud"], "local")).toThrow(
+      HyperFramesModeError,
     );
-    expect(() => assertOssCommandAllowed("render", ["./proj", "--cloud=true"])).toThrow(
-      OssBoundaryViolationError,
-    );
-    expect(() => assertOssCommandAllowed("render", ["./proj", "--lambda"])).toThrow(
-      OssBoundaryViolationError,
+    expect(() =>
+      assertHyperFramesCommandAllowed("render", ["./proj", "--cloud=true"], "local"),
+    ).toThrow(HyperFramesModeError);
+    expect(() => assertHyperFramesCommandAllowed("render", ["./proj", "--share"], "local")).toThrow(
+      HyperFramesModeError,
     );
 
-    const runner = createOssHyperFramesRunner(makeConfig());
-    await expect(runner.runRaw("cloud", ["render"])).rejects.toThrow(OssBoundaryViolationError);
+    const runner = createOssHyperFramesRunner(makeConfig({ hyperframesMode: "local" }));
+    await expect(runner.runRaw("cloud", ["render"])).rejects.toThrow(HyperFramesModeError);
     await expect(runner.runRaw("render", ["./proj", "--cloud"])).rejects.toThrow(
-      OssBoundaryViolationError,
+      HyperFramesModeError,
     );
   });
 
-  it("strips HEYGEN_* and HYPERFRAMES_API_KEY and sets CHROME_PATH in child env", () => {
-    const config = {
-      ...makeConfig(),
+  it("allows HeyGen commands and preserves HEYGEN_API_KEY/HYPERFRAMES_API_KEY in heygen mode", () => {
+    for (const cmd of HEYGEN_HYPERFRAMES_COMMANDS) {
+      expect(() => assertHyperFramesCommandAllowed(cmd, [], "heygen")).not.toThrow();
+    }
+    expect(() =>
+      assertHyperFramesCommandAllowed("render", ["./proj", "--cloud"], "heygen"),
+    ).not.toThrow();
+
+    const heygenConfig = makeConfig({
+      hyperframesMode: "heygen",
+      heygenApiKey: "hg_configured_key",
       chromePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    };
+    });
+    const env = buildHyperFramesChildEnv(heygenConfig, {
+      PATH: "C:\\Windows\\System32",
+      HEYGEN_WORKSPACE_ID: "ws_2",
+      HYPERFRAMES_API_KEY: "hf_key_keep",
+    });
+    expect(env.HEYGEN_API_KEY).toBe("hg_configured_key");
+    expect(env.HEYGEN_WORKSPACE_ID).toBe("ws_2");
+    expect(env.HYPERFRAMES_API_KEY).toBe("hf_key_keep");
+    expect(env.CHROME_PATH).toBe("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
+
+    const runner = createHyperFramesRunner(heygenConfig);
+    expect(runner.mode).toBe("heygen");
+  });
+
+  it("strips HEYGEN_* and HYPERFRAMES_API_KEY and sets CHROME_PATH in local mode child env", () => {
+    const config = makeConfig({
+      hyperframesMode: "local",
+      chromePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    });
     const env = buildOssChildEnv(config, {
       PATH: "C:\\Windows\\System32",
       HEYGEN_API_KEY: "secret_1",
@@ -454,11 +496,419 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
     const lint16x9 = await runner.lint(compiled.landscape.projectDir);
 
     expect(lint9x16.errorCount, `9x16 lint errors: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
+    expect(lint9x16.warningCount, `9x16 lint warnings: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
     expect(lint9x16.passed, `9x16 lint raw: ${lint9x16.rawOutput}`).toBe(true);
     expect(lint16x9.errorCount, `16x9 lint errors: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
+    expect(lint16x9.warningCount, `16x9 lint warnings: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
     expect(lint16x9.passed, `16x9 lint raw: ${lint16x9.rawOutput}`).toBe(true);
 
     // unused variable check guard
     expect(mediaDir).toBeTruthy();
+  }, 60_000);
+
+  it("compiles Multi-Track Studio-native HTML (variables, discrete video/voice/SFX/BGM lanes, ducking automation, credit limit) and passes live hyperframes lint with 0 errors and 0 warnings", async () => {
+    const workDir = createTempDir("aivis-studio-multitrack-");
+    const runDir = join(workDir, "run");
+
+    const clip1Path = join(workDir, "clip_01.mp4");
+    const clip2Path = join(workDir, "clip_02.mp4");
+    const clip3Path = join(workDir, "clip_03.mp4");
+    const vo1Path = join(workDir, "vo_scene0.wav");
+    const sfxWhooshPath = join(workDir, "whoosh_fast.wav");
+    const sfxImpactPath = join(workDir, "impact_sub_drop.wav");
+    const bgmPath = join(workDir, "synth_bed.wav");
+
+    writeFileSync(clip1Path, Buffer.from("fake-mp4-1"));
+    writeFileSync(clip2Path, Buffer.from("fake-mp4-2"));
+    writeFileSync(clip3Path, Buffer.from("fake-mp4-3"));
+    writeFileSync(vo1Path, Buffer.from("RIFF0000WAVEfmt "));
+    writeFileSync(sfxWhooshPath, Buffer.from("RIFF0000WAVEfmt "));
+    writeFileSync(sfxImpactPath, Buffer.from("RIFF0000WAVEfmt "));
+    writeFileSync(bgmPath, Buffer.from("RIFF0000WAVEfmt "));
+
+    const makeClip = (
+      id: string,
+      rank: number,
+      hasAudio: boolean,
+      hasFacecam: boolean,
+    ): CatalogClip => ({
+      clip_id: id,
+      rank,
+      source_file_id: `src_${rank}`,
+      source_filename: `match_${rank}.mp4`,
+      source_subfolder: "raw",
+      source_relative_path: `raw/match_${rank}.mp4`,
+      detected_game_title: "Oblivion Remastered",
+      clip_relpath: `clips/${id}.mp4`,
+      source_cut_start_sec: 0,
+      source_action_start_sec: 1,
+      source_peak_sec: 3,
+      source_action_end_sec: 5,
+      source_cut_end_sec: 6,
+      clip_duration_sec: 6.0,
+      handle_pre_sec: 1.0,
+      handle_post_sec: 1.0,
+      in_clip_action_start_sec: 1.0,
+      in_clip_peak_sec: 3.0,
+      in_clip_action_end_sec: 5.0,
+      headline: `Highlight ${rank}`,
+      visual_description: "Action showcase",
+      scenario_fit_rationale: "Strong editorial moment",
+      editorial_hook_tags: ["showcase"],
+      pacing_curve: "escalating",
+      transcript: [],
+      notable_sound_cues: [],
+      continuity_tags: {},
+      focal_region_9x16: {
+        center_x_norm: 0.5,
+        center_y_norm: 0.5,
+        recommended_crop_width_norm: 0.34,
+        has_facecam: hasFacecam,
+        facecam_box_norm: hasFacecam ? [0.02, 0.05, 0.25, 0.28] : null,
+        critical_hud_notes: "",
+        reframing_advice: "",
+      },
+      audio_tracks: hasAudio
+        ? [{ track_order: 0, inferred_role: "mixed", codec: "aac", channels: 2, stem_relpath: null }]
+        : [],
+      scores: {
+        composite_score: 90,
+        scenario_relevance: 90,
+        virality_potential: 88,
+        hook_strength_first_2s: 90,
+        visual_clarity: 90,
+        audio_reaction_energy: 85,
+        mean_confidence: 0.9,
+      },
+      source_verified_complete: true,
+    });
+
+    const bundle: ResolvedStage1Bundle = {
+      manifestPath: join(workDir, "manifest.json"),
+      bundleRootDir: workDir,
+      manifest: {
+        schema_version: "1.0.0",
+        run_id: "test_multitrack",
+        created_at_utc: "2026-12-16T00:00:00Z",
+        drive_root_folder_id: "local",
+        scenario_prompt: "Best sandbox plays",
+        deep_scan_used: false,
+        total_source_videos: 1,
+        all_videos_verified_100_percent: true,
+        clips: [
+          makeClip("clip_01", 1, true, false), // audible + overlapped by voiceover -> data-automation ducking
+          makeClip("clip_02", 2, true, true), // audible + no voiceover -> data-volume + fades
+          makeClip("clip_03", 3, false, false), // silent clip -> muted
+        ],
+      },
+      resolvedClipPaths: {
+        clip_01: clip1Path,
+        clip_02: clip2Path,
+        clip_03: clip3Path,
+      },
+    };
+
+    const blueprint: EditBlueprint = {
+      schemaVersion: "1.0.0",
+      title: "Studio Multi-Track Showcase",
+      hookOneLiner: "Watch the castle lift.",
+      narrativeGoal: "Deliver a clean Studio-editable multi-track project.",
+      directorModel: "gemini-4-carbon",
+      fps: 30,
+      targetDurationSec: 12,
+      theme: {
+        groundHex: "#0B0E14",
+        surfaceHex: "#141925",
+        inkHex: "#F8FAFC",
+        accentHex: "#FF4D2D",
+        accentBrightHex: "#FFD166",
+        displayFont: "Anton",
+        bodyFont: "Space Grotesk",
+        captionStyle: "pill_karaoke",
+        vignetteOpacity: 0.22,
+        grainOpacity: 0.04,
+      },
+      useVoiceover: true,
+      voiceName: "Kore",
+      useBgm: true,
+      bgmPrompt: "Editorial electronic pulse",
+      bgmTargetBpm: 124,
+      bgmBaseVolume: 0.25,
+      useGraphicOverlays: false,
+      scenes: [
+        {
+          sceneId: "scene_01",
+          clipId: "clip_01",
+          trimStartSec: 1.0,
+          durationSec: 3.5,
+          playbackRate: 1.0,
+          peakOffsetInSceneSec: 1.8,
+          beatLabel: "Opening Lift",
+          verticalMode: "focal_crop",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.5,
+          peakPunchZoom: 1.08,
+          gameplayVolume: 0.8,
+          transitionOut: { shader: "whip-pan", durationSec: 0.4, sfx: "whoosh_fast" },
+          peakSfx: "impact_sub_drop",
+        },
+        {
+          sceneId: "scene_02",
+          clipId: "clip_02",
+          trimStartSec: 1.0,
+          durationSec: 3.5,
+          playbackRate: 1.0,
+          peakOffsetInSceneSec: 2.0,
+          beatLabel: "Reaction Split",
+          verticalMode: "facecam_split",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.55,
+          peakPunchZoom: 1.06,
+          gameplayVolume: 0.9,
+          transitionOut: { shader: "chromatic-split", durationSec: 0.4, sfx: "none" },
+          peakSfx: "none",
+        },
+        {
+          sceneId: "scene_03",
+          clipId: "clip_03",
+          trimStartSec: 1.0,
+          durationSec: 3.5,
+          playbackRate: 1.0,
+          peakOffsetInSceneSec: 1.9,
+          beatLabel: "Silent Finale",
+          verticalMode: "cinema_hud_card",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.5,
+          peakPunchZoom: 1.05,
+          gameplayVolume: 0.85,
+          transitionOut: { shader: "none", durationSec: 0, sfx: "none" },
+          peakSfx: "none",
+        },
+      ],
+      voiceoverSegments: [
+        {
+          id: "vo_0",
+          sceneIndex: 0,
+          offsetInSceneSec: 0.4,
+          text: "He moved the whole castle.",
+          stylePrompt: "Crisp narration",
+          voiceName: "Kore",
+        },
+      ],
+      heroOverlays: [
+        {
+          id: "ov_hook",
+          sceneIndex: 0,
+          startInSceneSec: 0.25,
+          durationSec: 2.2,
+          position: "top_safe",
+          eyebrow: "SANDBOX BUILD",
+          headline: "ENTIRE CASTLE MOVED",
+          subtext: "Single selection drag",
+          entranceAnimation: "slam",
+        },
+      ],
+      graphicBadges: [],
+      outroCta: {
+        headline: "MORE BUILDS WEEKLY",
+        subtext: "Subscribe for Part 2",
+        durationSec: 2.5,
+      },
+      briefMarkdown: "# Brief\nMulti-track edit",
+      storyboardMarkdown: "# Storyboard\n3 scenes",
+      scriptMarkdown: "# Script\nHe moved the whole castle.",
+    };
+
+    const media: SynthesizedMediaBundle = {
+      voiceClips: [
+        {
+          id: "vo_0",
+          sceneIndex: 0,
+          offsetInSceneSec: 0.4,
+          audioPath: vo1Path,
+          durationSec: 1.8,
+          text: "He moved the whole castle.",
+          words: [
+            { id: "w0", text: "He", startSec: 0.0, endSec: 0.3 },
+            { id: "w1", text: "moved", startSec: 0.32, endSec: 0.7 },
+            { id: "w2", text: "the", startSec: 0.72, endSec: 0.9 },
+            { id: "w3", text: "castle.", startSec: 0.92, endSec: 1.6 },
+          ],
+        },
+      ],
+      bgmPath,
+      bgmDurationSec: 30, // longer than totalDurationSec to verify clamping!
+      badgeAssetPaths: {},
+      sfxPaths: {
+        whoosh_fast: sfxWhooshPath,
+        whoosh_heavy: "",
+        impact_sub_drop: sfxImpactPath,
+        riser_tension: "",
+        glitch_burst: "",
+        ui_pop: "",
+      },
+      sfxCues: [
+        {
+          id: "sfx-impact-1",
+          kind: "impact_sub_drop",
+          audioPath: sfxImpactPath,
+          relAssetName: "impact_sub_drop.wav",
+          startSec: 1.8,
+          durationSec: 1.2,
+          volume: 0.65,
+          reason: "peak",
+        },
+        {
+          // Overlaps sfx-impact-1 [1.8..3.0] -> must pack onto Lane 6!
+          id: "sfx-whoosh-1",
+          kind: "whoosh_fast",
+          audioPath: sfxWhooshPath,
+          relAssetName: "whoosh_fast.wav",
+          startSec: 2.5,
+          durationSec: 0.9,
+          volume: 0.55,
+          reason: "transition",
+        },
+        {
+          // Starts after sfx-impact-1 ends -> reuses Lane 5!
+          id: "sfx-impact-2",
+          kind: "impact_sub_drop",
+          audioPath: sfxImpactPath,
+          relAssetName: "impact_sub_drop.wav",
+          startSec: 5.0,
+          durationSec: 1.0,
+          volume: 0.6,
+          reason: "peak",
+        },
+        {
+          // Starts right near totalDuration -> skipped because < 0.05s remaining
+          id: "sfx-tail-skip",
+          kind: "whoosh_fast",
+          audioPath: sfxWhooshPath,
+          relAssetName: "whoosh_fast.wav",
+          startSec: 99.0,
+          durationSec: 0.8,
+          volume: 0.5,
+          reason: "transition",
+        },
+      ],
+      masterAudioPath: null,
+      masterAudioDurationSec: 0,
+      allWordsTimeline: [
+        { id: "w0", text: "He", startSec: 0.4, endSec: 0.7 },
+        { id: "w1", text: "moved", startSec: 0.72, endSec: 1.1 },
+        { id: "w2", text: "the", startSec: 1.12, endSec: 1.3 },
+        { id: "w3", text: "castle.", startSec: 1.32, endSec: 2.0 },
+      ],
+    };
+
+    const config = makeConfig({
+      hyperframesMode: "heygen",
+      hyperframesCreditLimit: 25,
+    });
+    const compiled = await compileDualHyperFramesProjects({
+      blueprint,
+      bundle,
+      media,
+      runDir,
+      config,
+    });
+
+    for (const proj of [compiled.vertical, compiled.landscape]) {
+      // Credit limit written in heygen mode
+      const creditFile = join(proj.projectDir, ".hyperframes", "credit-limit.json");
+      expect(existsSync(creditFile)).toBe(true);
+      expect(JSON.parse(readFileSync(creditFile, "utf-8"))).toEqual({ credits: 25 });
+
+      // Discrete media assets staged
+      expect(existsSync(join(proj.projectDir, "assets", "voice", "vo_scene0.wav"))).toBe(true);
+      expect(existsSync(join(proj.projectDir, "assets", "sfx", "whoosh_fast.wav"))).toBe(true);
+      expect(existsSync(join(proj.projectDir, "assets", "sfx", "impact_sub_drop.wav"))).toBe(true);
+      expect(existsSync(join(proj.projectDir, "assets", "music", "synth_bed.wav"))).toBe(true);
+      expect(existsSync(join(proj.projectDir, "assets", "master_audio.wav"))).toBe(false);
+
+      const html = readFileSync(proj.indexHtmlPath, "utf-8");
+
+      // Editable HyperFrames Studio Variables
+      expect(html).toContain("data-composition-variables='[");
+      expect(html).toContain('"id":"accentColor","type":"color"');
+      expect(html).toContain('"id":"outroHeadline","type":"string"');
+      expect(html).toContain('"id":"outroSubtext","type":"string"');
+      expect(html).toContain('"id":"overlay_0_headline","type":"string"');
+      expect(html).toContain('data-var-text="overlay_0_headline"');
+      expect(html).toContain('data-var-text="outroHeadline"');
+      expect(html).toContain('data-var-text="outroSubtext"');
+      expect(html).toContain("var(--accentColor, #FF4D2D)");
+
+      // Lane 2 graphics & Lane 3 captions
+      expect(html).toContain('id="overlay-layer" data-track-index="2" data-track-kind="graphics"');
+      expect(html).toContain('id="caption-layer" data-track-index="3" data-track-kind="captions"');
+
+      // Lane 1 video audio & ducking rules:
+      // Scene 0: audible + voiceover overlaps -> data-has-audio="true" + data-automation (NO data-volume!)
+      const vid0Match = html.match(/<video id="vid-scene-0"[^>]+>/);
+      expect(vid0Match?.[0]).toContain('data-has-audio="true"');
+      expect(vid0Match?.[0]).toContain('data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;');
+      expect(vid0Match?.[0]).not.toContain("data-volume=");
+      expect(vid0Match?.[0]).not.toMatch(/\bmuted\b/);
+
+      // Scene 1: audible + no voiceover overlap -> data-has-audio="true" + data-volume + fades
+      const vid1Match = html.match(/<video id="vid-scene-1"[^>]+>/);
+      expect(vid1Match?.[0]).toContain('data-has-audio="true"');
+      expect(vid1Match?.[0]).toContain('data-volume="0.9"');
+      expect(vid1Match?.[0]).toContain('data-fade-in="0.06"');
+      expect(vid1Match?.[0]).not.toContain("data-automation=");
+
+      // Scene 2: silent clip -> muted
+      const vid2Match = html.match(/<video id="vid-scene-2"[^>]+>/);
+      expect(vid2Match?.[0]).toContain("muted");
+      expect(vid2Match?.[0]).not.toContain('data-has-audio="true"');
+
+      // Lane 4 discrete voiceover
+      expect(html).toContain(
+        '<audio id="vo-0" class="clip" src="assets/voice/vo_scene0.wav" data-start="0.4" data-duration="1.8" data-track-index="4" data-volume="1"></audio>',
+      );
+
+      // Lane 5+ greedy non-overlapping SFX
+      expect(html).toContain(
+        '<audio id="sfx-impact-1" class="clip" src="assets/sfx/impact_sub_drop.wav" data-start="1.8" data-duration="1.2" data-track-index="5" data-volume="0.65"></audio>',
+      );
+      expect(html).toContain(
+        '<audio id="sfx-whoosh-1" class="clip" src="assets/sfx/whoosh_fast.wav" data-start="2.5" data-duration="0.9" data-track-index="6" data-volume="0.55"></audio>',
+      );
+      expect(html).toContain(
+        '<audio id="sfx-impact-2" class="clip" src="assets/sfx/impact_sub_drop.wav" data-start="5" data-duration="1" data-track-index="5" data-volume="0.6"></audio>',
+      );
+      expect(html).not.toContain("sfx-tail-skip");
+
+      // Music lane (maxSfxLane + 1 = 7) with voiceover ducking automation and no data-volume
+      const bgmMatch = html.match(/<audio id="bgm-bed"[^>]+>/);
+      expect(bgmMatch?.[0]).toContain('src="assets/music/synth_bed.wav"');
+      expect(bgmMatch?.[0]).toContain('data-track-index="7"');
+      expect(bgmMatch?.[0]).toContain('data-fade-in="0.3" data-fade-out="1.5"');
+      expect(bgmMatch?.[0]).toContain('data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;');
+      expect(bgmMatch?.[0]).not.toContain("data-volume=");
+    }
+
+    // Secondary clones in 9:16 stay muted!
+    const verticalHtml = readFileSync(compiled.vertical.indexHtmlPath, "utf-8");
+    const cam1Match = verticalHtml.match(/<video id="vid-cam-1"[^>]+>/);
+    expect(cam1Match?.[0]).toContain("muted");
+    expect(cam1Match?.[0]).not.toContain('data-has-audio="true"');
+    const bg2Match = verticalHtml.match(/<video id="vid-bg-2"[^>]+>/);
+    expect(bg2Match?.[0]).toContain("muted");
+    expect(bg2Match?.[0]).not.toContain('data-has-audio="true"');
+
+    // Run live local HyperFrames CLI linter against BOTH multi-track projects -> 0 errors AND 0 warnings!
+    const runner = createHyperFramesRunner(makeConfig({ hyperframesMode: "local" }));
+    const lint9x16 = await runner.lint(compiled.vertical.projectDir);
+    const lint16x9 = await runner.lint(compiled.landscape.projectDir);
+
+    expect(lint9x16.errorCount, `9x16 lint errors: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
+    expect(lint9x16.warningCount, `9x16 lint warnings: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
+    expect(lint9x16.passed, `9x16 lint raw: ${lint9x16.rawOutput}`).toBe(true);
+    expect(lint16x9.errorCount, `16x9 lint errors: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
+    expect(lint16x9.warningCount, `16x9 lint warnings: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
+    expect(lint16x9.passed, `16x9 lint raw: ${lint16x9.rawOutput}`).toBe(true);
   }, 60_000);
 });

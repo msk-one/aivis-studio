@@ -1,7 +1,7 @@
 {
   "name": "aivis-studio",
   "version": "0.1.0",
-  "description": "Agentic viral video studio orchestrator (Parts 2 & 3): turn AIVIS Stage 1 clip manifests or raw footage into dual-format 9:16 & 16:9 open-source HyperFrames projects and -14 LUFS publish-ready MP4s.",
+  "description": "CLI-first agentic gameplay editing & composition orchestrator built on HyperFrames and AIVIS Stage 1: compile dual 9:16 & 16:9 multi-track projects and -14 LUFS publish-ready MP4s.",
   "type": "module",
   "license": "Apache-2.0",
   "bin": {

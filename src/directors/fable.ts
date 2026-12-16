@@ -5,6 +5,7 @@ import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
   ClipMediaPrep,
+  CriticEvaluation,
   DirectorModelId,
   DirectorPlanInput,
   EditBlueprint,
@@ -12,6 +13,7 @@ import type {
   StudioDirector,
 } from "../types/core.js";
 import {
+  buildCriticEvaluationPrompt,
   buildDiagnoseAndPatchPrompt,
   buildDirectorSystemPrompt,
   buildPlanEditPrompt,
@@ -19,13 +21,17 @@ import {
 } from "./prompts.js";
 import {
   BLUEPRINT_PATCH_JSON_SCHEMA,
+  CRITIC_EVALUATION_JSON_SCHEMA,
   EDIT_BLUEPRINT_JSON_SCHEMA,
   PUBLISH_COPY_JSON_SCHEMA,
   extractJsonObject,
   sanitizeAndValidateBlueprint,
+  selectCriticSnapshotImagePaths,
   validateBlueprintPatch,
+  validateDirectorCriticEvaluation,
   validatePublishCopy,
   type DiagnoseAndPatchInput,
+  type EvaluateSnapshotsDirectorInput,
   type GeneratePublishCopyInput,
 } from "./types.js";
 
@@ -345,6 +351,67 @@ export class FableStudioDirector implements StudioDirector {
         this.apiKey ? [this.apiKey] : undefined,
       );
       throw new Error(`FableStudioDirector.generatePublishCopy failed: ${msg}`);
+    }
+  }
+
+  public async evaluateSnapshots(
+    input: EvaluateSnapshotsDirectorInput,
+  ): Promise<CriticEvaluation> {
+    try {
+      const userContent: FableContentBlock[] = [
+        {
+          type: "text",
+          text: buildCriticEvaluationPrompt(input),
+        },
+      ];
+
+      for (const imgPath of selectCriticSnapshotImagePaths(input.snapshot)) {
+        if (!imgPath || !fs.existsSync(imgPath)) continue;
+        const data = fs.readFileSync(imgPath).toString("base64");
+        userContent.push({
+          type: "text",
+          text: `Rendered snapshot (${input.format}): ${path.basename(imgPath)}`,
+        });
+        userContent.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: guessAnthropicMediaType(imgPath),
+            data,
+          },
+        });
+      }
+
+      // Stateless single-turn call so the repair loop's thinking-block history is NEVER mutated.
+      const response = await this.client.messages.create({
+        model: FABLE_API_MODEL,
+        max_tokens: 4096,
+        thinking: { type: "adaptive" },
+        output_config: {
+          effort: "high",
+          format: {
+            type: "json_schema",
+            schema: CRITIC_EVALUATION_JSON_SCHEMA,
+          },
+        },
+        system: this.systemPrompt,
+        messages: [
+          {
+            role: "user",
+            content: userContent,
+          },
+        ],
+      });
+
+      const text = extractAnthropicText(response);
+      const parsedJson = extractJsonObject(text);
+      return validateDirectorCriticEvaluation(parsedJson, input);
+    } catch (err) {
+      const msg = redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        this.apiKey ? [this.apiKey] : undefined,
+      );
+      throw new Error(`FableStudioDirector.evaluateSnapshots failed: ${msg}`);
     }
   }
 }

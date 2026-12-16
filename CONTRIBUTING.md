@@ -1,6 +1,6 @@
 # Contributing to AIVIS Studio
 
-Thank you for contributing to **AIVIS Studio**! Contributions that strengthen the autonomous editorial pipeline, visual critic accuracy, HyperFrames compiler polish, or cross-platform reliability are welcome.
+Thank you for contributing to **AIVIS Studio**! Contributions that strengthen the editorial pipeline, visual critic accuracy, HyperFrames compiler and Studio integration, or cross-platform reliability are welcome.
 
 ## Development Setup
 
@@ -26,7 +26,7 @@ Thank you for contributing to **AIVIS Studio**! Contributions that strengthen th
 
 - **TypeScript ESM (`NodeNext`)**: Always use `.js` extensions on relative imports (`import { foo } from "./bar.js"`).
 - **Single Source of Truth for Contracts**: Cross-module TypeScript types live in `src/types/core.ts`, paired with runtime Zod schemas in `src/schemas/`.
-- **Strict OSS-Only HyperFrames Boundary**: Never introduce HeyGen Cloud SDK dependencies, cloud upload paths, or unstripped `HEYGEN_*` environment propagation.
+- **Respect `HYPERFRAMES_MODE`**: Default behavior (`local`) must work completely offline/free with local Chrome/FFmpeg and without requiring cloud credentials. Any cloud command (`cloud`, `share`, `media-use`) must remain gated behind `HYPERFRAMES_MODE=heygen`.
 - **Zero Secrets or Machine-Specific Paths**: Never commit real API keys, private folder IDs, personal emails, or absolute local filesystem paths in source code, tests, docs, or fixtures.
 - **Deterministic Offline Tests**: Unit and integration tests must run cleanly without live API keys by injecting mock clients and generating synthetic FFmpeg fixtures inside temporary directories.
 

@@ -8,10 +8,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildCliProgram } from "../src/cli.js";
 import { loadStudioConfig } from "../src/config.js";
 import type { DecisionClientLike } from "../src/critic/index.js";
-import type { OssHyperFramesRunner } from "../src/hyperframes/index.js";
 import {
+  HyperFramesModeError,
+  type HyperFramesRunner,
+} from "../src/hyperframes/index.js";
+import {
+  runCatchUp,
   runDoctor,
+  runEdit,
   runProduce,
+  runRender,
+  runShare,
   scrubErrorMessage,
 } from "../src/orchestrator.js";
 import type {
@@ -166,44 +173,260 @@ describe("CLI & End-to-End Orchestrator", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("buildCliProgram exposes all 7 studio commands", () => {
+  it("buildCliProgram exposes all 10 studio commands and shared runtime flags", () => {
     const program = buildCliProgram();
     const names = program.commands.map((c) => c.name()).sort();
     expect(names).toEqual([
+      "catch-up",
       "compose",
       "critique",
       "doctor",
+      "edit",
       "plan",
       "preview",
       "produce",
       "render",
+      "share",
     ]);
+
+    const globalFlags = program.options.map((o) => o.long);
+    expect(globalFlags).toContain("--hf-mode");
+    expect(globalFlags).toContain("--hf-credit-limit");
+    expect(globalFlags).toContain("--tts-provider");
+    expect(globalFlags).toContain("--bgm-file");
+    expect(globalFlags).toContain("--generative-graphics");
+
+    const renderCmd = program.commands.find((c) => c.name() === "render");
+    expect(renderCmd?.options.map((o) => o.long)).toContain("--render-target");
+    const produceCmd = program.commands.find((c) => c.name() === "produce");
+    expect(produceCmd?.options.map((o) => o.long)).toContain("--render-target");
   });
 
-  it("runDoctor verifies OSS-only boundary and never leaks raw API keys", async () => {
+  it("runDoctor reports HyperFrames mode neutrally and redacts GEMINI, OPENAI, ELEVENLABS & HEYGEN keys", async () => {
     const fakeGeminiKey = ["AIza", "SyFakeSecretValueForTesting1234567890"].join("");
     const fakeOpenAiKey = ["sk-proj-", "FakeSecretOpenAIValue9876543210"].join("");
+    const fakeElevenKey = ["sk_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4"].join("");
+    const fakeHeygenKey = ["hg_live_", "FakeHeyGenSecretToken9988776655"].join("");
     const baseCfg = loadStudioConfig();
     const cfg: StudioConfig = {
       ...baseCfg,
+      hyperframesMode: "local",
       geminiApiKey: fakeGeminiKey,
       openaiApiKey: fakeOpenAiKey,
       anthropicApiKey: undefined,
+      elevenlabsApiKey: fakeElevenKey,
+      heygenApiKey: fakeHeygenKey,
     };
 
     const report = await runDoctor(cfg);
-    expect(report.ossBoundaryVerified).toBe(true);
+    expect(report.hyperframesMode).toBe("local");
+    const modeCheck = report.checks.find((c) => c.id === "hyperframes_mode");
+    expect(modeCheck?.status).toBe("pass");
+    expect(modeCheck?.detail).toContain("HyperFrames mode: local");
+    expect(modeCheck?.detail).toContain("HYPERFRAMES_MODE=heygen");
+
+    const ttsCheck = report.checks.find((c) => c.id === "tts_provider");
+    expect(ttsCheck).toBeDefined();
 
     const serialized = JSON.stringify(report);
     expect(serialized).not.toContain(fakeGeminiKey);
     expect(serialized).not.toContain(fakeOpenAiKey);
+    expect(serialized).not.toContain(fakeElevenKey);
+    expect(serialized).not.toContain(fakeHeygenKey);
 
     const scrubbed = scrubErrorMessage(
-      new Error(`Request failed using ${fakeGeminiKey} and ${fakeOpenAiKey}`),
+      new Error(
+        `Request failed using ${fakeGeminiKey}, ${fakeOpenAiKey}, ${fakeElevenKey}, and ${fakeHeygenKey}`,
+      ),
       cfg,
     );
     expect(scrubbed).not.toContain(fakeGeminiKey);
     expect(scrubbed).not.toContain(fakeOpenAiKey);
+    expect(scrubbed).not.toContain(fakeElevenKey);
+    expect(scrubbed).not.toContain(fakeHeygenKey);
+  });
+
+  it("runEdit opens HyperFrames Desktop App and falls back cleanly to Browser Studio", async () => {
+    const editRunDir = path.join(tmpDir, "edit_workflow_run");
+    const proj9x16 = path.join(editRunDir, "projects", "9x16");
+    await mkdir(proj9x16, { recursive: true });
+    await writeFile(path.join(proj9x16, "index.html"), "<html></html>", "utf8");
+
+    const desktopRunner: HyperFramesRunner = {
+      mode: "local",
+      runRaw: vi.fn().mockResolvedValue({
+        exitCode: 0,
+        stdout: JSON.stringify({ opened: true }),
+        stderr: "",
+      }),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      timeline: vi.fn(),
+      doctor: vi.fn(),
+    };
+
+    const desktopRes = await runEdit({
+      runDir: editRunDir,
+      format: "9x16",
+      runner: desktopRunner,
+    });
+    expect(desktopRes.openedWith).toBe("desktop-app");
+    expect(desktopRes.projectDir).toBe(path.resolve(proj9x16));
+    expect(desktopRunner.runRaw).toHaveBeenCalledWith(
+      "open",
+      [path.resolve(proj9x16), "--json"],
+      { timeoutMs: 30_000 },
+    );
+
+    // Fallback to browser-studio when Desktop App is not installed (opened: false)
+    const fallbackRunner: HyperFramesRunner = {
+      mode: "local",
+      runRaw: vi
+        .fn()
+        .mockResolvedValueOnce({
+          exitCode: 1,
+          stdout: JSON.stringify({ opened: false }),
+          stderr: "Desktop app not installed",
+        })
+        .mockResolvedValueOnce({ exitCode: 0, stdout: "", stderr: "" }),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      timeline: vi.fn(),
+      doctor: vi.fn(),
+    };
+
+    const fallbackRes = await runEdit({
+      runDir: editRunDir,
+      format: "9x16",
+      runner: fallbackRunner,
+    });
+    expect(fallbackRes.openedWith).toBe("browser-studio");
+    expect(fallbackRunner.runRaw).toHaveBeenNthCalledWith(
+      2,
+      "preview",
+      [path.resolve(proj9x16)],
+    );
+
+    // Direct browser-studio mode via preferBrowser (--browser)
+    const browserOnlyRunner: HyperFramesRunner = {
+      mode: "local",
+      runRaw: vi.fn().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" }),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      timeline: vi.fn(),
+      doctor: vi.fn(),
+    };
+
+    const browserRes = await runEdit({
+      runDir: editRunDir,
+      format: "9x16",
+      preferBrowser: true,
+      runner: browserOnlyRunner,
+    });
+    expect(browserRes.openedWith).toBe("browser-studio");
+    expect(browserOnlyRunner.runRaw).toHaveBeenCalledTimes(1);
+    expect(browserOnlyRunner.runRaw).toHaveBeenCalledWith("preview", [
+      path.resolve(proj9x16),
+    ]);
+  });
+
+  it("runCatchUp summarizes human Studio edits and timeline durations across 9x16 and 16x9", async () => {
+    const catchUpRunDir = path.join(tmpDir, "catchup_workflow_run");
+    const proj9x16 = path.join(catchUpRunDir, "projects", "9x16");
+    const proj16x9 = path.join(catchUpRunDir, "projects", "16x9");
+    await mkdir(proj9x16, { recursive: true });
+    await mkdir(proj16x9, { recursive: true });
+    await writeFile(path.join(proj9x16, "index.html"), "<html></html>", "utf8");
+    await writeFile(path.join(proj16x9, "index.html"), "<html></html>", "utf8");
+
+    const runner: HyperFramesRunner = {
+      mode: "local",
+      runRaw: vi.fn(),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      catchUp: vi.fn().mockImplementation(async (dir: string) => ({
+        project: dir,
+        turns: [{ did: "Trimmed intro by 1.2s in Studio" }],
+        files: ["index.html"],
+        rawOutput: "{}",
+      })),
+      timeline: vi.fn().mockImplementation(async (dir: string) => ({
+        ok: true,
+        data: {
+          timeline: {
+            duration: dir.endsWith("9x16") ? 12.5 : 14.0,
+            tracks: [],
+          },
+        },
+        rawOutput: "{}",
+      })),
+      doctor: vi.fn(),
+    };
+
+    const summary = await runCatchUp({
+      runDir: catchUpRunDir,
+      runner,
+    });
+
+    expect(summary.vertical.exists).toBe(true);
+    expect(summary.vertical.timelineDurationSec).toBe(12.5);
+    expect(summary.vertical.catchUp?.turns).toHaveLength(1);
+    expect(summary.landscape.exists).toBe(true);
+    expect(summary.landscape.timelineDurationSec).toBe(14.0);
+  });
+
+  it("runShare rejects local mode with HyperFramesModeError and succeeds in heygen mode", async () => {
+    const shareRunDir = path.join(tmpDir, "share_workflow_run");
+    const proj9x16 = path.join(shareRunDir, "projects", "9x16");
+    await mkdir(proj9x16, { recursive: true });
+    await writeFile(path.join(proj9x16, "index.html"), "<html></html>", "utf8");
+
+    const baseCfg = loadStudioConfig();
+    const localCfg: StudioConfig = { ...baseCfg, hyperframesMode: "local" };
+
+    await expect(
+      runShare({
+        runDir: shareRunDir,
+        format: "9x16",
+        config: localCfg,
+      }),
+    ).rejects.toThrow(HyperFramesModeError);
+
+    const shareSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      rawOutput: "https://share.example/demo-link",
+    });
+    const heygenRunner: HyperFramesRunner = {
+      mode: "heygen",
+      runRaw: vi.fn(),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      share: shareSpy,
+      timeline: vi.fn(),
+      doctor: vi.fn(),
+    };
+
+    const res = await runShare({
+      runDir: shareRunDir,
+      format: "9x16",
+      config: localCfg,
+      hyperframesMode: "heygen",
+      runner: heygenRunner,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.rawOutput).toContain("https://share.example/demo-link");
+    expect(shareSpy).toHaveBeenCalledWith(path.resolve(proj9x16));
   });
 
   it("runProduce executes full plan -> compose -> critique/repair -> render -> -14 LUFS master -> publish bundle", async () => {
@@ -312,7 +535,8 @@ describe("CLI & End-to-End Orchestrator", () => {
       generatePublishCopy: vi.fn().mockResolvedValue(copy),
     };
 
-    const mockOssRunner: OssHyperFramesRunner = {
+    const mockRunner: HyperFramesRunner = {
+      mode: "local",
       runRaw: vi.fn().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" }),
       lint: vi.fn().mockResolvedValue({
         passed: true,
@@ -345,6 +569,12 @@ describe("CLI & End-to-End Orchestrator", () => {
         );
         return { outputPath: opts.outputPath, rawOutput: "rendered" };
       }),
+      catchUp: vi.fn().mockImplementation(async (projectDir) => ({
+        project: projectDir,
+        turns: [],
+        files: [],
+        rawOutput: "{}",
+      })),
       timeline: vi.fn().mockResolvedValue({ ok: true, data: {}, rawOutput: "{}" }),
       doctor: vi.fn().mockResolvedValue({ ok: true, rawOutput: "ok" }),
     };
@@ -401,13 +631,14 @@ describe("CLI & End-to-End Orchestrator", () => {
       noNvenc: true,
       config,
       director: mockDirector,
-      ossRunner: mockOssRunner,
+      runner: mockRunner,
       decisionClient: mockDecisionClient,
     });
 
     expect(result.critique.passed).toBe(true);
     expect(result.critique.iterationsRun).toBe(2);
     expect(mockDirector.diagnoseAndPatch).toHaveBeenCalledTimes(1);
+    expect(mockRunner.catchUp).toHaveBeenCalled();
 
     // Editorial docs & dual HyperFrames projects
     expect(existsSync(path.join(runOutDir, "BRIEF.md"))).toBe(true);
@@ -429,11 +660,61 @@ describe("CLI & End-to-End Orchestrator", () => {
     const qaCert = JSON.parse(
       await readFile(result.publish.qaCertificatePath, "utf8"),
     );
-    expect(qaCert.ossOnlyVerified).toBe(true);
+    expect(qaCert.hyperframesMode).toBe("local");
     expect(qaCert.overallPassed).toBe(true);
     expect(qaCert.vertical.postVerify.passed).toBe(true);
     expect(qaCert.landscape.postVerify.passed).toBe(true);
     expect(qaCert.vertical.postVerify.measuredIntegratedLufs).toBeGreaterThanOrEqual(-16.5);
     expect(qaCert.vertical.postVerify.measuredIntegratedLufs).toBeLessThanOrEqual(-12.0);
+
+    // Verify cloud render gating & edited timeline duration honoring via runRender
+    await expect(
+      runRender({
+        runDir: runOutDir,
+        renderTarget: "cloud",
+        config,
+        director: mockDirector,
+        runner: mockRunner,
+      }),
+    ).rejects.toThrow(HyperFramesModeError);
+
+    const cloudRenderSpy = vi.fn().mockImplementation(async (projectDir: string, opts) => {
+      const isVertical = projectDir.endsWith("9x16");
+      // Simulate human trimmed composition down to 2.2s in HyperFrames Studio
+      await generateSyntheticMp4(
+        opts.outputPath,
+        isVertical ? 1080 : 1920,
+        isVertical ? 1920 : 1080,
+        2.2,
+        -22,
+      );
+      return { outputPath: opts.outputPath, rawOutput: "cloud-rendered" };
+    });
+
+    const trimmedCloudRunner: HyperFramesRunner = {
+      ...mockRunner,
+      mode: "heygen",
+      cloudRender: cloudRenderSpy,
+      timeline: vi.fn().mockResolvedValue({
+        ok: true,
+        data: { timeline: { duration: 2.2, tracks: [] } },
+        rawOutput: "{}",
+      }),
+    };
+
+    const cloudPublish = await runRender({
+      runDir: runOutDir,
+      renderTarget: "cloud",
+      hyperframesMode: "heygen",
+      noNvenc: true,
+      config,
+      director: mockDirector,
+      runner: trimmedCloudRunner,
+    });
+
+    expect(cloudRenderSpy).toHaveBeenCalledTimes(2);
+    expect(cloudPublish.qaCertificate.hyperframesMode).toBe("heygen");
+    expect(cloudPublish.qaCertificate.vertical.postVerify.passed).toBe(true);
+    expect(cloudPublish.qaCertificate.landscape.postVerify.passed).toBe(true);
   });
 });

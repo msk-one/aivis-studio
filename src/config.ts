@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import type { DirectorModelId, StudioConfig } from "./types/core.js";
+import type {
+  DirectorModelId,
+  HyperFramesMode,
+  StudioConfig,
+  TtsProviderId,
+} from "./types/core.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +35,44 @@ export function normalizeDirectorModelId(raw: string | undefined): DirectorModel
     );
   }
   return normalized;
+}
+
+export function normalizeHyperFramesMode(raw: string | undefined): HyperFramesMode {
+  if (!raw || !raw.trim()) return "local";
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === "local" || cleaned === "oss" || cleaned === "free") return "local";
+  if (cleaned === "heygen" || cleaned === "cloud" || cleaned === "full") return "heygen";
+  throw new Error(`Unsupported HyperFrames mode "${raw}". Expected "local" or "heygen".`);
+}
+
+export function normalizeTtsProvider(raw: string | undefined): TtsProviderId {
+  if (!raw || !raw.trim()) return "auto";
+  const cleaned = raw.trim().toLowerCase();
+  if (
+    cleaned === "auto" ||
+    cleaned === "elevenlabs" ||
+    cleaned === "heygen" ||
+    cleaned === "none"
+  ) {
+    return cleaned;
+  }
+  throw new Error(
+    `Unsupported TTS provider "${raw}". Expected one of: auto, elevenlabs, heygen, none.`,
+  );
+}
+
+function parseOptionalPositiveNumber(raw: string | undefined): number | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function parseOptionalBoolean(raw: string | undefined, fallback: boolean): boolean {
+  if (!raw || !raw.trim()) return fallback;
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === "1" || cleaned === "true" || cleaned === "yes") return true;
+  if (cleaned === "0" || cleaned === "false" || cleaned === "no") return false;
+  return fallback;
 }
 
 function parseOptionalNumber(raw: string | undefined, fallback: number): number {
@@ -87,6 +130,39 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
     ? normalizeDirectorModelId(overrides.directorModel)
     : normalizeDirectorModelId(process.env.AIVIS_STUDIO_MODEL);
 
+  const hyperframesMode = overrides.hyperframesMode
+    ? normalizeHyperFramesMode(overrides.hyperframesMode)
+    : normalizeHyperFramesMode(process.env.HYPERFRAMES_MODE);
+
+  const hyperframesCreditLimit =
+    overrides.hyperframesCreditLimit ??
+    parseOptionalPositiveNumber(process.env.HYPERFRAMES_CREDIT_LIMIT);
+
+  const ttsProvider = overrides.ttsProvider
+    ? normalizeTtsProvider(overrides.ttsProvider)
+    : normalizeTtsProvider(process.env.TTS_PROVIDER);
+
+  const elevenlabsApiKey =
+    overrides.elevenlabsApiKey ?? process.env.ELEVENLABS_API_KEY?.trim() ?? undefined;
+  const elevenlabsVoiceId =
+    (overrides.elevenlabsVoiceId ?? process.env.ELEVENLABS_VOICE_ID?.trim()) ||
+    "SAz9YHcvj6GT2YYXdXww";
+  const elevenlabsModelId =
+    (overrides.elevenlabsModelId ?? process.env.ELEVENLABS_MODEL_ID?.trim()) ||
+    "eleven_multilingual_v2";
+
+  const heygenApiKey =
+    overrides.heygenApiKey ??
+    process.env.HEYGEN_API_KEY?.trim() ??
+    process.env.HYPERFRAMES_API_KEY?.trim() ??
+    undefined;
+  const heygenVoiceId =
+    overrides.heygenVoiceId ?? process.env.HEYGEN_VOICE_ID?.trim() ?? undefined;
+
+  const bgmFilePath = overrides.bgmFilePath ?? process.env.BGM_FILE?.trim() ?? undefined;
+  const generativeGraphics =
+    overrides.generativeGraphics ?? parseOptionalBoolean(process.env.GENERATIVE_GRAPHICS, false);
+
   const geminiApiKey = overrides.geminiApiKey ?? process.env.GEMINI_API_KEY?.trim() ?? undefined;
   const openaiApiKey = overrides.openaiApiKey ?? process.env.OPENAI_API_KEY?.trim() ?? undefined;
   const anthropicApiKey =
@@ -116,6 +192,16 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
     vendorAssetsDir,
     sfxAssetsDir,
     directorModel,
+    hyperframesMode,
+    hyperframesCreditLimit,
+    ttsProvider,
+    elevenlabsApiKey: elevenlabsApiKey || undefined,
+    elevenlabsVoiceId,
+    elevenlabsModelId,
+    heygenApiKey: heygenApiKey || undefined,
+    heygenVoiceId: heygenVoiceId || undefined,
+    bgmFilePath: bgmFilePath || undefined,
+    generativeGraphics,
     geminiApiKey: geminiApiKey || undefined,
     openaiApiKey: openaiApiKey || undefined,
     anthropicApiKey: anthropicApiKey || undefined,
@@ -168,6 +254,11 @@ export interface SafeStudioConfigSummary {
   vendorAssetsDir: string;
   sfxAssetsDir: string;
   directorModel: DirectorModelId;
+  hyperframesMode: HyperFramesMode;
+  hyperframesCreditLimit?: number;
+  ttsProvider: TtsProviderId;
+  elevenlabsApiKey: string;
+  heygenApiKey: string;
   geminiApiKey: string;
   openaiApiKey: string;
   anthropicApiKey: string;
@@ -187,6 +278,11 @@ export function safeConfigSummary(config: StudioConfig): SafeStudioConfigSummary
     vendorAssetsDir: config.vendorAssetsDir,
     sfxAssetsDir: config.sfxAssetsDir,
     directorModel: config.directorModel,
+    hyperframesMode: config.hyperframesMode,
+    hyperframesCreditLimit: config.hyperframesCreditLimit,
+    ttsProvider: config.ttsProvider,
+    elevenlabsApiKey: maskKey(config.elevenlabsApiKey),
+    heygenApiKey: maskKey(config.heygenApiKey),
     geminiApiKey: maskKey(config.geminiApiKey),
     openaiApiKey: maskKey(config.openaiApiKey),
     anthropicApiKey: maskKey(config.anthropicApiKey),

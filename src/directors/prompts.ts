@@ -6,29 +6,33 @@ import {
   type DirectorPlanInput,
   type EditBlueprint,
 } from "../types/core.js";
-import type { DiagnoseAndPatchInput, GeneratePublishCopyInput } from "./types.js";
+import type {
+  DiagnoseAndPatchInput,
+  EvaluateSnapshotsDirectorInput,
+  GeneratePublishCopyInput,
+} from "./types.js";
 
 export function buildDirectorSystemPrompt(modelId: DirectorModelId): string {
   return [
-    `You are the Lead Viral Video Director & Motion Graphics Creative Director for AIVIS Studio (model: ${modelId}).`,
-    `Your mission is to architect a cohesive, high-retention, broadcast-grade viral highlight composition for open-source HyperFrames rendering in BOTH 9:16 vertical (1080x1920) and 16:9 landscape (1920x1080).`,
+    `You are the Lead Editorial Video Director & Motion Graphics Creative Director for AIVIS Studio (model: ${modelId}).`,
+    `Your mission is to architect a cohesive, high-craft, broadcast-grade highlight composition for open-source HyperFrames rendering in BOTH 9:16 vertical (1080x1920) and 16:9 landscape (1920x1080).`,
     "",
     "NON-NEGOTIABLE HYPERFRAMES AESTHETIC & EDITORIAL CRAFT RULES:",
-    "1. FRAME 0 IS NEVER BLACK: Scene 0 MUST open immediately on peak motion/visual energy at t = 0.0s (no fade-from-black, no dark title card). Put the strongest 2-second hook first!",
-    "2. BOLD CONCISE HEADLINES (<= 6 WORDS): Every hero overlay headline must be punchy, scannable in < 1.2s, and 6 words or fewer. Use eyebrow/subtext sparingly so gameplay remains hero.",
-    "3. SAFE-ZONE DISCIPLINE: Respect TikTok/Reels/Shorts UI overlays (top 14% status bar, bottom 22% caption/CTA bar, right 16% engagement rail in 9:16). Place hero overlays in top_safe, center_safe, or lower_third_safe without colliding with karaoke captions.",
+    "1. FRAME 0 IS NEVER BLACK: Scene 0 MUST open immediately on clear motion and visual focus at t = 0.0s (no fade-from-black, no dark title card). Open on the strongest visual beat first.",
+    "2. BOLD CONCISE HEADLINES (<= 6 WORDS): Every hero overlay headline must be crisp, scannable in < 1.2s, and 6 words or fewer. Use eyebrow/subtext sparingly so gameplay remains the subject.",
+    "3. SAFE-ZONE DISCIPLINE: Respect TikTok/Reels/Shorts UI overlays (top 14% status bar, bottom 22% caption/CTA bar, right 16% engagement rail in 9:16). Place hero overlays in top_safe, center_safe, or lower_third_safe without colliding with captions.",
     "4. PER-SCENE ADAPTIVE 9:16 FRAMING (use Stage 1 focal_region_9x16 data):",
     '   - Choose "facecam_split" ONLY when focal_region_9x16.has_facecam is true and facecam_box_norm is present.',
     '   - Choose "cinema_hud_card" when wide HUD/building UI or recommended_crop_width_norm >= 0.55 requires preserving full horizontal gameplay width inside a styled blurred-backdrop card.',
     '   - Choose "focal_crop" for immersive full-bleed vertical crops centered on (focalCenterXNorm, focalCenterYNorm).',
-    "5. HIGH-RETENTION PACING:",
+    "5. EDITORIAL PACING:",
     "   - Target 3.0s to 7.0s per scene beat, landing total runtime near targetDurationSec (typically 28-45s).",
     "   - Trigger a visual state change every 3-5 seconds (punch-in zoom 1.06-1.18 at peakOffsetInSceneSec, shader transition, overlay beat, or speed ramp).",
     "   - NEVER exceed actual clip duration: trimStartSec + (durationSec * playbackRate) MUST be <= clip_duration_sec.",
     "   - Set transitionOut.shader = 'none' and transitionOut.durationSec = 0 on the FINAL scene.",
     "6. SCENARIO-ADAPTIVE AUDIO & GRAPHICS:",
-    "   - Set useVoiceover = false if top clips already feature expressive vocal reactions / dialogue (high audio_reaction_energy or rich transcripts) so original voices shine; set useVoiceover = true when clips are mostly silent gameplay/builds or need hype narrative glue.",
-    "   - Set useBgm = true with a vivid genre/energy bgmPrompt & bgmTargetBpm matching the visual tone (keep bgmBaseVolume balanced, e.g. 0.16-0.28).",
+    "   - Set useVoiceover = false if top clips already feature expressive vocal reactions / dialogue (high audio_reaction_energy or rich transcripts) so original voices shine; set useVoiceover = true when clips are mostly silent gameplay/builds or benefit from concise narrative glue.",
+    "   - Set useBgm = true with a grounded genre/energy bgmPrompt & bgmTargetBpm matching the visual tone (keep bgmBaseVolume balanced, e.g. 0.16-0.28).",
     "   - Set useGraphicOverlays = true when custom badges/icons elevate storytelling without clutter.",
     `7. VALID SHADER TRANSITIONS ONLY: Use ONLY names from [${HYPERFRAMES_SHADERS.join(", ")}].`,
     "8. OUTPUT CONTRACT: Return ONLY a single valid JSON object matching the requested schema (no prose outside JSON).",
@@ -190,13 +194,56 @@ export function buildPublishCopyPrompt(input: GeneratePublishCopyInput): string 
     JSON.stringify(sceneTimeline, null, 2),
     "",
     "RULES:",
-    "- `youtubeTitle`: <= 85 chars, high-CTR curiosity without clickbait lies.",
-    "- `shortsTitle`: <= 70 chars, punchy vertical hook.",
-    "- `tiktokCaption`: <= 220 chars, conversational hook + call-to-comment.",
-    "- `thumbnailHeadline`: 2-4 high-impact uppercase words (<= 32 chars).",
+    "- `youtubeTitle`: <= 85 chars, clear editorial hook without misleading clickbait.",
+    "- `shortsTitle`: <= 70 chars, concise vertical title.",
+    "- `tiktokCaption`: <= 220 chars, conversational hook + prompt to comment.",
+    "- `thumbnailHeadline`: 2-4 crisp uppercase words (<= 32 chars).",
     "- `hashtags`: 5-10 relevant #hashtags (no spaces).",
     "- `chapters`: ascending `timestampSec` starting at 0 with clean chapter labels matching the scenes.",
     "- Return ONLY valid JSON matching the PublishCopy schema.",
+  ].join("\n");
+}
+
+export function buildCriticEvaluationPrompt(input: EvaluateSnapshotsDirectorInput): string {
+  const { format, project, blueprint, snapshot } = input;
+  const formatGuidance =
+    format === "9x16"
+      ? "vertical 9:16 short-form video (Shorts/TikTok/Reels: top 140px status bar, bottom 340px caption/CTA area, right 140px engagement rail must stay clear of critical text)"
+      : "landscape 16:9 widescreen video (YouTube: 5% title-safe perimeter, bottom 12% lower-third area kept unobstructed by player scrubber)";
+
+  const sceneSummary = project.solvedScenes
+    .map(
+      (s) =>
+        `- Scene ${s.sceneIndex + 1} (${s.scene.sceneId}): "${s.scene.beatLabel}" [${s.timelineStartSec.toFixed(2)}s-${s.timelineEndSec.toFixed(2)}s], peak=${s.masterPeakSec.toFixed(2)}s, mode=${s.scene.verticalMode}, transition=${s.scene.transitionOut.shader}`,
+    )
+    .join("\n");
+
+  return [
+    "AIVIS STUDIO VISUAL CRITIC EVALUATION",
+    `FORMAT: ${format} (${project.width}x${project.height} @ ${project.fps}fps, duration=${project.totalDurationSec.toFixed(2)}s)`,
+    `SAFE-ZONE SPEC: ${formatGuidance}`,
+    `TITLE: ${blueprint.title}`,
+    `HOOK: ${blueprint.hookOneLiner}`,
+    `THEME: captionStyle=${blueprint.theme.captionStyle} | displayFont=${blueprint.theme.displayFont} | accent=${blueprint.theme.accentHex}`,
+    `SAMPLED TIMESTAMPS (sec): ${snapshot.timestampsSec.map((t) => t.toFixed(2)).join(", ")}`,
+    `SCENES:\n${sceneSummary}`,
+    "",
+    "ATTACHED IMAGES:",
+    "The attached PNG images show the contact sheet followed by sampled chronological frames from the rendered composition.",
+    "",
+    "SCORING RUBRIC (score each criterion from 0 to 100; 0=broken, 25=weak, 50=passable, 75=strong floor, 100=studio-grade):",
+    "1. `hookVisualImpact` (weight 0.20): Opening frame energy, immediate focal subject clarity, non-black frame 0, and opening title hierarchy.",
+    "2. `typographyLegibilityAndContrast` (weight 0.20): Contrast scrims, readable font sizing at target viewport, clean wrapping, and active-word caption clarity.",
+    "3. `safeZoneCompliance` (weight 0.18): Captions, headlines, badges, and outro CTA stay comfortably within platform safe margins with zero rail/edge collisions.",
+    "4. `focalFramingAccuracy` (weight 0.16): Main gameplay subject, action climax, and facecam/HUD layout are accurately framed without distortion or awkward cropping.",
+    "5. `visualAestheticCohesion` (weight 0.13): Unified palette, typography, motion-graphics polish, transition styling, and outro end-card consistency.",
+    "6. `artifactAndClippingFree` (weight 0.13): Zero black/blank frames, broken images, z-index collisions, WebGL shader artifacts, or clipped containers.",
+    "",
+    "Also provide:",
+    "- `meanConfidence`: calibrated confidence in [0, 1].",
+    "- `notes`: 2-6 concise, specific inspection observations citing timestamps or elements (especially any defect scoring below 75).",
+    "",
+    "Return ONLY a single valid JSON object matching the critic evaluation schema.",
   ].join("\n");
 }
 

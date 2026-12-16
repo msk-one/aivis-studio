@@ -24,6 +24,7 @@ import type {
   BlueprintPatch,
   CatalogClip,
   CompiledProjectInfo,
+  CriticEvaluation,
   DualCompiledProjects,
   EditBlueprint,
   HyperFramesCheckResult,
@@ -260,6 +261,11 @@ function makeMockConfig(rootDir: string): StudioConfig {
     vendorAssetsDir: path.join(rootDir, "assets", "vendor"),
     sfxAssetsDir: path.join(rootDir, "assets", "sfx"),
     directorModel: "gemini-4-carbon",
+    hyperframesMode: "local",
+    ttsProvider: "auto",
+    elevenlabsVoiceId: "SAz9YHcvj6GT2YYXdXww",
+    elevenlabsModelId: "eleven_multilingual_v2",
+    generativeGraphics: false,
     geminiApiKey: "test-placeholder-key",
     defaultFps: 60,
     criticPassCompositeThreshold: 82,
@@ -401,6 +407,93 @@ describe("Critic Snapshot Plan, Rubric & Repair Loop", () => {
     expect(failEval.scores.compositeScore).toBeGreaterThanOrEqual(82);
     expect(failEval.passed).toBe(false);
     expect(failEval.failingCriteria).toEqual(["safe_zone_compliance"]);
+  });
+
+  it("evaluateSnapshotsWithDecision1 falls back seamlessly to director.evaluateSnapshots when GEMINI_API_KEY is missing or Decision API returns HTTP 402", async () => {
+    const bp = makeMockBlueprint();
+    const project = makeMockProject("9x16", tmpDir, bp);
+    const snapshot: SnapshotCaptureResult = {
+      timestampsSec: [0.5, 3.2, 11.6],
+      framePaths: [pngPath],
+      contactSheetPath: sheetPath,
+    };
+
+    const fallbackEval: CriticEvaluation = {
+      format: "9x16",
+      passed: true,
+      scores: {
+        hookVisualImpact: 88,
+        typographyLegibilityAndContrast: 86,
+        safeZoneCompliance: 90,
+        focalFramingAccuracy: 87,
+        visualAestheticCohesion: 85,
+        artifactAndClippingFree: 92,
+        compositeScore: 88,
+        meanConfidence: 0.85,
+      },
+      failingCriteria: [],
+      notes: ["Evaluated via active Director fallback."],
+      contactSheetPath: sheetPath,
+      framePaths: [pngPath],
+    };
+
+    const evaluateSnapshotsSpy = vi.fn().mockResolvedValue(fallbackEval);
+    const director: StudioDirector = {
+      modelId: "astra-6.3",
+      planEdit: vi.fn(),
+      diagnoseAndPatch: vi.fn(),
+      generatePublishCopy: vi.fn(),
+      evaluateSnapshots: evaluateSnapshotsSpy,
+    };
+
+    // Case 1: Missing GEMINI_API_KEY
+    const noGeminiConfig: StudioConfig = {
+      ...makeMockConfig(tmpDir),
+      directorModel: "astra-6.3",
+      geminiApiKey: undefined,
+      openaiApiKey: "sk-test-placeholder",
+    };
+
+    const evalNoKey = await evaluateSnapshotsWithDecision1({
+      format: "9x16",
+      project,
+      blueprint: bp,
+      snapshot,
+      config: noGeminiConfig,
+      director,
+    } as Parameters<typeof evaluateSnapshotsWithDecision1>[0] & {
+      director?: StudioDirector;
+    });
+
+    expect(evaluateSnapshotsSpy).toHaveBeenCalledTimes(1);
+    expect(evalNoKey.passed).toBe(true);
+    expect(evalNoKey.scores.compositeScore).toBe(88);
+
+    // Case 2: Decision API rejects with HTTP 402 Payment Required / billing error
+    const err402 = Object.assign(new Error("402 Payment Required: billing quota exhausted"), {
+      status: 402,
+    });
+    const failingDecisionClient: DecisionClientLike = {
+      decisions: {
+        create: vi.fn().mockRejectedValue(err402),
+      },
+    };
+
+    const eval402 = await evaluateSnapshotsWithDecision1({
+      format: "9x16",
+      project,
+      blueprint: bp,
+      snapshot,
+      config: makeMockConfig(tmpDir),
+      decisionClient: failingDecisionClient,
+      director,
+    } as Parameters<typeof evaluateSnapshotsWithDecision1>[0] & {
+      director?: StudioDirector;
+    });
+
+    expect(evaluateSnapshotsSpy).toHaveBeenCalledTimes(2);
+    expect(eval402.passed).toBe(true);
+    expect(eval402.scores.compositeScore).toBe(88);
   });
 
   it("runCriticRepairLoop patches failing 9x16 layout, recompiles, and passes on iteration 1", async () => {
@@ -714,6 +807,7 @@ describe("Real FFmpeg 2-Pass -14 LUFS Mastering, Post-Verify & Publish Bundle", 
       runDir: tmpDir,
       blueprint: bp,
       copy,
+      hyperframesMode: "local",
       vertical: {
         finalVideoPath: masteredPath,
         thumbnailPath: thumb9x16Src,
@@ -748,9 +842,11 @@ describe("Real FFmpeg 2-Pass -14 LUFS Mastering, Post-Verify & Publish Bundle", 
     expect(publishMd).toContain("Zero-Second 1v4 Clutch");
     expect(publishMd).toContain("00:07 Final 1v4 Clutch");
     expect(publishMd).toContain("#gaming #clutch #shorts");
+    expect(publishMd).toContain("HyperFrames Mode:");
+    expect(publishMd).toContain("`local`");
 
     const qaCert = JSON.parse(await readFile(artifacts.qaCertificatePath, "utf8"));
-    expect(qaCert.ossOnlyVerified).toBe(true);
+    expect(qaCert.hyperframesMode).toBe("local");
     expect(qaCert.overallPassed).toBe(true);
   });
 });

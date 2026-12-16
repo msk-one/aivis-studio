@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import type { HyperFramesRunner } from "../hyperframes/index.js";
 import type {
   EditBlueprint,
   PublishCopy,
   ResolvedStage1Bundle,
+  ScheduledSfxCue,
   SfxKind,
   SolvedTimelineScene,
   StudioConfig,
@@ -11,38 +13,37 @@ import type {
   SynthesizedVoiceClip,
   WordTimestamp,
 } from "../types/core.js";
+import { buildScheduledSfxCues, mixMasterAudio } from "./audio-mix.js";
 import {
-  alignVoiceAudio,
-  buildProportionalWordTimestamps,
-  type TranscribeClientLike,
-} from "./align.js";
-import { mixMasterAudio } from "./audio-mix.js";
-import {
-  generateGraphicBadges,
   generateThumbnails,
+  synthesizeGraphicBadges,
   type GraphicsClientLike,
 } from "./graphics.js";
 import {
   extractClipKeyframePng,
-  generateBgmTrack,
   MAX_MUSIC_KEYFRAMES,
+  synthesizeBgmTrack,
   type MusicClientLike,
 } from "./music.js";
 import { ensureBundledSfxAssets } from "./sfx.js";
-import { synthesizeVoiceSegment, type TtsClientLike } from "./tts.js";
+import {
+  buildProportionalWordTimestamps,
+  synthesizeAllVoiceSegments,
+  type ExecScriptImpl,
+} from "./voice.js";
 
-export * from "./tts.js";
-export * from "./align.js";
+export * from "./voice.js";
 export * from "./music.js";
 export * from "./graphics.js";
 export * from "./sfx.js";
 export * from "./audio-mix.js";
 
 export interface MediaSynthesisClients {
-  tts?: TtsClientLike;
-  transcribe?: TranscribeClientLike;
+  fetch?: typeof fetch;
+  execScript?: ExecScriptImpl;
   music?: MusicClientLike;
   graphics?: GraphicsClientLike;
+  runner?: HyperFramesRunner;
 }
 
 export interface SynthesizeMediaBundleInput {
@@ -52,11 +53,19 @@ export interface SynthesizeMediaBundleInput {
   workDir: string;
   config: StudioConfig;
   clients?: MediaSynthesisClients;
+  /**
+   * When true, also bakes a pre-mixed FFmpeg `master_audio.wav`.
+   * Defaults to `false` because HyperFrames Studio mixes discrete `<video data-has-audio>` +
+   * `<audio>` voice/SFX/BGM tracks natively.
+   */
+  bakeMasterAudio?: boolean;
+  /** Optional override for testing `~/.hyperframes/credentials` auto-detection. */
+  credentialsPath?: string;
 }
 
 /**
  * Sample up to `maxCount` evenly-distributed peak keyframe PNGs across solved scenes
- * to ground Lyria 3.5 music generation in the visual tone of the gameplay clips.
+ * to ground optional Lyria 3.5 music generation in the visual tone of the gameplay clips.
  */
 async function extractRepresentativeKeyframes(
   solvedScenes: SolvedTimelineScene[],
@@ -96,8 +105,9 @@ async function extractRepresentativeKeyframes(
 }
 
 /**
- * Fallback word timeline builder from Stage 1 clip transcripts when voiceover is disabled.
- * Maps overlapping clip transcript segments into master timeline coordinates.
+ * Fallback word timeline builder from Stage 1 clip transcripts when voiceover is disabled
+ * or skipped (`ttsProvider === "none"`). Maps overlapping clip transcript segments into
+ * master timeline coordinates.
  */
 function buildTranscriptFallbackWords(solvedScenes: SolvedTimelineScene[]): WordTimestamp[] {
   const words: WordTimestamp[] = [];
@@ -135,24 +145,24 @@ function buildTranscriptFallbackWords(solvedScenes: SolvedTimelineScene[]): Word
 
 /**
  * End-to-end media synthesis orchestrator:
- * 1. Ensures bundled CC0 stereo 48kHz SFX assets exist
- * 2. Synthesizes TTS voiceovers (`gemini-3.8-flash-tts`) & aligns word timestamps (`gemini-3.5-transcribe` + deterministic fallback)
- * 3. Generates visual-grounded BGM (`lyria-3.5`) & trims/fades to exact duration
- * 4. Generates native-alpha 2K PNG callout badges (`gemini-nano-banana-3`, v1beta)
- * 5. Pre-mixes sidechain-ducked, brickwall-limited 48kHz stereo `master_audio.wav`
+ * 1. Ensures bundled CC0 stereo 48kHz SFX assets exist and builds discrete `sfxCues`
+ * 2. Synthesizes voiceover clips + word timestamps via ElevenLabs `/with-timestamps`,
+ *    HeyGen (`heygen-tts.mjs --words`), or skips cleanly when provider resolves to `"none"`
+ * 3. Resolves optional BGM (`config.bgmFilePath` -> HeyGen catalog -> optional Lyria 3.5)
+ * 4. Synthesizes optional graphic badges (strictly gated by `config.generativeGraphics`)
+ * 5. Leaves `masterAudioPath: null` by default so HyperFrames Studio mixes discrete tracks
+ *    natively (unless `bakeMasterAudio: true` is explicitly requested)
  */
 export async function synthesizeMediaBundle(
   input: SynthesizeMediaBundleInput,
 ): Promise<SynthesizedMediaBundle> {
-  const { blueprint, solvedScenes, workDir, config, clients } = input;
+  const { blueprint, solvedScenes, workDir, config, clients, bakeMasterAudio = false } = input;
   const mediaDir = path.join(workDir, "media");
   const voiceDir = path.join(mediaDir, "voice");
   const bgmDir = path.join(mediaDir, "bgm");
   const badgesDir = path.join(mediaDir, "badges");
   const keyframesDir = path.join(mediaDir, "keyframes");
   mkdirSync(mediaDir, { recursive: true });
-
-  const apiKey = config.geminiApiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
 
   // 1. Bundled studio-grade SFX assets
   const sfxPaths: Record<SfxKind, string> = await ensureBundledSfxAssets(config.sfxAssetsDir);
@@ -166,123 +176,110 @@ export async function synthesizeMediaBundle(
   const outroDur = Math.max(0, blueprint.outroCta?.durationSec ?? 0);
   const totalDurationSec = Math.max(1.0, maxSceneEnd + outroDur || blueprint.targetDurationSec);
 
-  // 2. Voiceover TTS + word-level alignment
-  const voiceClips: SynthesizedVoiceClip[] = [];
+  // 2. Voiceover synthesis (ElevenLabs | HeyGen | none) + master timeline word coordinates
+  let voiceClips: SynthesizedVoiceClip[] = [];
   const allWordsTimeline: WordTimestamp[] = [];
 
-  if (
-    blueprint.useVoiceover &&
-    blueprint.voiceoverSegments.length > 0 &&
-    (clients?.tts || apiKey)
-  ) {
-    for (const seg of blueprint.voiceoverSegments) {
-      if (!seg.text.trim()) continue;
-      try {
-        const audio = await synthesizeVoiceSegment({
-          segment: seg,
-          outputDir: voiceDir,
-          defaultVoiceName: blueprint.voiceName || "Kore",
-          apiKey,
-          client: clients?.tts,
-        });
+  if (blueprint.useVoiceover && blueprint.voiceoverSegments.length > 0) {
+    voiceClips = await synthesizeAllVoiceSegments({
+      segments: blueprint.voiceoverSegments,
+      outputDir: voiceDir,
+      config,
+      fetchImpl: clients?.fetch,
+      execImpl: clients?.execScript,
+      credentialsPath: input.credentialsPath,
+    });
 
-        const localWords = await alignVoiceAudio({
-          audioPath: audio.audioPath,
-          scriptText: seg.text,
-          durationSec: audio.durationSec,
-          offsetSec: 0,
-          idPrefix: `vo_${seg.id}`,
-          apiKey,
-          client: clients?.transcribe,
+    for (const vc of voiceClips) {
+      const sceneStart = sceneByIndex.get(vc.sceneIndex)?.timelineStartSec ?? 0;
+      const globalOffset = Math.max(0, sceneStart + vc.offsetInSceneSec);
+      for (const w of vc.words) {
+        allWordsTimeline.push({
+          ...w,
+          startSec: Number((w.startSec + globalOffset).toFixed(4)),
+          endSec: Number((w.endSec + globalOffset).toFixed(4)),
         });
-
-        voiceClips.push({
-          id: seg.id,
-          sceneIndex: seg.sceneIndex,
-          offsetInSceneSec: seg.offsetInSceneSec,
-          audioPath: audio.audioPath,
-          durationSec: audio.durationSec,
-          text: seg.text,
-          words: localWords,
-        });
-
-        const sceneStart = sceneByIndex.get(seg.sceneIndex)?.timelineStartSec ?? 0;
-        const globalOffset = Math.max(0, sceneStart + seg.offsetInSceneSec);
-        for (const w of localWords) {
-          allWordsTimeline.push({
-            ...w,
-            startSec: Number((w.startSec + globalOffset).toFixed(4)),
-            endSec: Number((w.endSec + globalOffset).toFixed(4)),
-          });
-        }
-      } catch {
-        // Non-fatal: continue synthesizing remaining segments
       }
     }
   }
 
   if (allWordsTimeline.length > 0) {
     allWordsTimeline.sort((a, b) => a.startSec - b.startSec);
-  } else if (!blueprint.useVoiceover) {
+  } else {
     allWordsTimeline.push(...buildTranscriptFallbackWords(solvedScenes));
   }
 
-  // 3. Lyria 3.5 BGM generation grounded by up to 4 clip keyframes
+  // 3. Optional BGM (local bgmFilePath -> HeyGen catalog -> optional Lyria 3.5)
   let bgmPath: string | null = null;
   let bgmDurationSec = 0;
 
-  if (blueprint.useBgm && blueprint.bgmPrompt.trim() && (clients?.music || apiKey)) {
-    try {
-      const keyframes = await extractRepresentativeKeyframes(
-        solvedScenes,
-        keyframesDir,
-        MAX_MUSIC_KEYFRAMES,
-      );
-      const generatedBgm = await generateBgmTrack({
-        prompt: blueprint.bgmPrompt,
-        targetDurationSec: totalDurationSec,
-        targetBpm: blueprint.bgmTargetBpm,
-        instrumentalOnly: blueprint.useVoiceover,
-        keyframePaths: keyframes,
-        outputDir: bgmDir,
-        apiKey,
-        client: clients?.music,
-      });
-      bgmPath = generatedBgm.bgmPath;
-      bgmDurationSec = generatedBgm.durationSec;
-    } catch {
-      bgmPath = null;
-      bgmDurationSec = 0;
+  const hasLocalBgm = Boolean(config.bgmFilePath && existsSync(config.bgmFilePath));
+  if (blueprint.useBgm && (hasLocalBgm || blueprint.bgmPrompt.trim())) {
+    const needsKeyframes =
+      !hasLocalBgm &&
+      Boolean(clients?.music || config.geminiApiKey?.trim()) &&
+      Boolean(blueprint.bgmPrompt.trim());
+    const keyframes = needsKeyframes
+      ? await extractRepresentativeKeyframes(solvedScenes, keyframesDir, MAX_MUSIC_KEYFRAMES)
+      : [];
+
+    const bgmResult = await synthesizeBgmTrack({
+      prompt: blueprint.bgmPrompt,
+      targetDurationSec: totalDurationSec,
+      targetBpm: blueprint.bgmTargetBpm,
+      instrumentalOnly: blueprint.useVoiceover && voiceClips.length > 0,
+      keyframePaths: keyframes,
+      outputDir: bgmDir,
+      workDir,
+      config,
+      client: clients?.music,
+      runner: clients?.runner,
+    });
+
+    if (bgmResult) {
+      bgmPath = bgmResult.bgmPath;
+      bgmDurationSec = bgmResult.durationSec;
     }
   }
 
-  // 4. Nano Banana 3 transparent RGBA 2K PNG graphic badges
+  // 4. Optional graphic badges (strictly gated by config.generativeGraphics)
   let badgeAssetPaths: Record<string, string> = {};
-  if (
-    blueprint.useGraphicOverlays &&
-    blueprint.graphicBadges.length > 0 &&
-    (clients?.graphics || apiKey)
-  ) {
-    badgeAssetPaths = await generateGraphicBadges({
+  if (blueprint.useGraphicOverlays && blueprint.graphicBadges.length > 0) {
+    badgeAssetPaths = await synthesizeGraphicBadges({
       badges: blueprint.graphicBadges,
       outputDir: badgesDir,
+      config,
       accentHex: blueprint.theme.accentHex,
-      apiKey,
       client: clients?.graphics,
     });
   }
 
-  // 5. Master pre-mixed sidechain-ducked 48kHz stereo WAV
-  const masterAudioOutputPath = path.join(mediaDir, "master_audio.wav");
-  const mixed = await mixMasterAudio({
+  // 5. Discrete scheduled SFX cues for native HyperFrames Studio timeline lanes
+  const sfxCues: ScheduledSfxCue[] = await buildScheduledSfxCues(
     blueprint,
     solvedScenes,
-    voiceClips,
-    bgmPath,
     sfxPaths,
-    outputWavPath: masterAudioOutputPath,
     totalDurationSec,
-  });
+  );
+
+  // 6. Optional pre-mixed master audio WAV (null by default; HyperFrames mixes tracks natively)
+  let masterAudioPath: string | null = null;
+  let masterAudioDurationSec = 0;
+
+  if (bakeMasterAudio) {
+    const masterAudioOutputPath = path.join(mediaDir, "master_audio.wav");
+    const mixed = await mixMasterAudio({
+      blueprint,
+      solvedScenes,
+      voiceClips,
+      bgmPath,
+      sfxPaths,
+      outputWavPath: masterAudioOutputPath,
+      totalDurationSec,
+    });
+    masterAudioPath = mixed.masterAudioPath;
+    masterAudioDurationSec = mixed.durationSec;
+  }
 
   return {
     voiceClips,
@@ -290,8 +287,9 @@ export async function synthesizeMediaBundle(
     bgmDurationSec,
     badgeAssetPaths,
     sfxPaths,
-    masterAudioPath: mixed.masterAudioPath,
-    masterAudioDurationSec: mixed.durationSec,
+    sfxCues,
+    masterAudioPath,
+    masterAudioDurationSec,
     allWordsTimeline,
   };
 }

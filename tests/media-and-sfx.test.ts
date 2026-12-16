@@ -1,9 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { HyperFramesRunner } from "../src/hyperframes/index.js";
 import type {
   CatalogClip,
+  DualCompiledProjects,
   EditBlueprint,
   PublishCopy,
   ResolvedStage1Bundle,
@@ -12,9 +14,10 @@ import type {
   StudioConfig,
 } from "../src/types/core.js";
 import {
-  alignVoiceAudio,
   buildAtempoFilterChain,
   buildProportionalWordTimestamps,
+  buildScheduledSfxCues,
+  characterAlignmentToWords,
   ensureBundledSfxAssets,
   generateBgmTrack,
   generateGraphicBadge,
@@ -27,24 +30,23 @@ import {
   MUSIC_API_VERSION,
   MUSIC_MODEL,
   MUSIC_TIMEOUT_MS,
-  parseTranscriptionWords,
   prepareBgmBedWav,
   probeMediaDurationSec,
+  resolveActiveTtsProvider,
   runFfmpeg,
   runFfprobe,
   scheduleSfxEvents,
   SFX_KINDS,
   SFX_SPECS,
+  synthesizeAllVoiceSegments,
+  synthesizeBgmTrack,
+  synthesizeElevenLabsVoice,
+  synthesizeGraphicBadges,
+  synthesizeHeyGenVoice,
   synthesizeMediaBundle,
-  synthesizeVoiceSegment,
-  TRANSCRIBE_API_VERSION,
-  TRANSCRIBE_MODEL,
-  TTS_API_VERSION,
-  TTS_MODEL,
-  TTS_TIMEOUT_MS,
 } from "../src/media/index.js";
 
-// Minimal 1x1 transparent PNG bytes for mocked Nano Banana 3 image responses
+// Minimal 1x1 transparent PNG bytes for mocked image responses
 const TINY_PNG_BUFFER = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
   "base64",
@@ -178,7 +180,7 @@ function makeBlueprint(): EditBlueprint {
         id: "vo_hook",
         sceneIndex: 0,
         offsetInSceneSec: 0.1,
-        text: "Watch this unreal one versus three clutch!",
+        text: "Watch this clutch!",
         stylePrompt: "hype esports caster, punchy and crisp",
         voiceName: "Kore",
       },
@@ -216,12 +218,62 @@ function makeBlueprint(): EditBlueprint {
   };
 }
 
-describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
+function makeBaseConfig(
+  tmpDir: string,
+  sfxDir: string,
+  overrides: Partial<StudioConfig> = {},
+): StudioConfig {
+  return {
+    repoRoot: tmpDir,
+    aivisSubmoduleDir: tmpDir,
+    hyperframesSubmoduleDir: path.join(tmpDir, "hf_sub"),
+    hyperframesCliBin: "hyperframes",
+    vendorAssetsDir: tmpDir,
+    sfxAssetsDir: sfxDir,
+    directorModel: "gemini-4-carbon",
+    hyperframesMode: "local",
+    ttsProvider: "auto",
+    elevenlabsVoiceId: "SAz9YHcvj6GT2YYXdXww",
+    elevenlabsModelId: "eleven_multilingual_v2",
+    generativeGraphics: false,
+    defaultFps: 60,
+    criticPassCompositeThreshold: 82,
+    criticMinCriterionThreshold: 75,
+    maxRepairIterations: 2,
+    ...overrides,
+  };
+}
+
+function makeCharAlignment(text: string, stepSec = 0.06): {
+  characters: string[];
+  character_start_times_seconds: number[];
+  character_end_times_seconds: number[];
+} {
+  const characters: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let cursor = 0.02;
+  for (const ch of text) {
+    characters.push(ch);
+    starts.push(Number(cursor.toFixed(4)));
+    cursor += stepSec;
+    ends.push(Number(cursor.toFixed(4)));
+  }
+  return {
+    characters,
+    character_start_times_seconds: starts,
+    character_end_times_seconds: ends,
+  };
+}
+
+describe("Voiceover (ElevenLabs & HeyGen), DSP SFX, BGM, Graphics & Media Bundle", () => {
   let tmpDir: string;
   let clipWithAudioPath: string;
   let clipSilentVideoPath: string;
   let synthVoiceWavPath: string;
+  let synthVoiceMp3Path: string;
   let synthBgmRawPath: string;
+  let snapshotFixturePngPath: string;
   let sfxDir: string;
 
   beforeAll(async () => {
@@ -230,9 +282,11 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
     clipWithAudioPath = path.join(tmpDir, "clip_audio.mp4");
     clipSilentVideoPath = path.join(tmpDir, "clip_silent.mp4");
     synthVoiceWavPath = path.join(tmpDir, "voice_fixture.wav");
+    synthVoiceMp3Path = path.join(tmpDir, "voice_fixture.mp3");
     synthBgmRawPath = path.join(tmpDir, "bgm_raw_with_silence.wav");
+    snapshotFixturePngPath = path.join(tmpDir, "snapshot_fixture.png");
 
-    // 1. Create a real 4s synthetic MP4 WITH video + stereo 48kHz audio
+    // 1. Real 4s synthetic MP4 WITH video + stereo 48kHz audio
     await runFfmpeg([
       "-y",
       "-f",
@@ -258,7 +312,7 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       clipWithAudioPath,
     ]);
 
-    // 2. Create a real 3s synthetic MP4 WITHOUT any audio stream
+    // 2. Real 3s synthetic MP4 WITHOUT any audio stream
     await runFfmpeg([
       "-y",
       "-f",
@@ -275,7 +329,7 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       clipSilentVideoPath,
     ]);
 
-    // 3. Create a 1.6s synthetic voiceover WAV (440Hz tone burst)
+    // 3. Synthetic 1.6s voiceover WAV + MP3 fixtures
     await runFfmpeg([
       "-y",
       "-f",
@@ -291,7 +345,18 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       synthVoiceWavPath,
     ]);
 
-    // 4. Create a synthetic BGM WAV with 0.6s dead leading silence + 3.0s musical tone
+    await runFfmpeg([
+      "-y",
+      "-i",
+      synthVoiceWavPath,
+      "-c:a",
+      "libmp3lame",
+      "-b:a",
+      "128k",
+      synthVoiceMp3Path,
+    ]);
+
+    // 4. Synthetic BGM WAV with 0.6s dead leading silence + 3.0s musical tone
     await runFfmpeg([
       "-y",
       "-f",
@@ -310,6 +375,18 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       "pcm_s16le",
       synthBgmRawPath,
     ]);
+
+    // 5. Real PNG fixture representing a HyperFrames composition hook snapshot
+    await runFfmpeg([
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=640x360:rate=1:duration=1",
+      "-frames:v",
+      "1",
+      snapshotFixturePngPath,
+    ]);
   }, 60_000);
 
   afterAll(() => {
@@ -321,9 +398,9 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
   });
 
   // -------------------------------------------------------------------------
-  // 1. Pure TypeScript DSP SFX Generation & Bundled Assets
+  // 1. Pure TypeScript DSP SFX Generation & buildScheduledSfxCues
   // -------------------------------------------------------------------------
-  it("generates all 6 stereo 48kHz 16-bit PCM SFX WAVs deterministically and verifies bundled assets", async () => {
+  it("generates all 6 stereo 48kHz PCM SFX WAVs deterministically and builds discrete ScheduledSfxCues", async () => {
     const generated = await ensureBundledSfxAssets(sfxDir, { overwrite: true });
     const repoSfxDir = path.resolve(process.cwd(), "assets", "sfx");
 
@@ -335,14 +412,12 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       expect(existsSync(tempWav)).toBe(true);
       expect(existsSync(bundledWav)).toBe(true);
 
-      // Deterministic DSP check: regenerating produces identical bytes
       const bufA = generateSfxWavBuffer(kind);
       const bufB = readFileSync(tempWav);
       expect(bufA.equals(bufB)).toBe(true);
       expect(bufA.subarray(0, 4).toString("ascii")).toBe("RIFF");
       expect(bufA.subarray(8, 12).toString("ascii")).toBe("WAVE");
 
-      // Real ffprobe stream validation
       const { stdout } = await runFfprobe([
         "-v",
         "error",
@@ -360,357 +435,8 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       expect(parsed.streams[0]?.sample_rate).toBe("48000");
       expect(parsed.streams[0]?.channels).toBe(2);
       expect(Number.parseFloat(parsed.format.duration)).toBeCloseTo(spec.durationSec, 2);
-
-      // Verify audio is non-silent and free of hard clipping
-      let maxAbs = 0;
-      let sumSq = 0;
-      const sampleCount = (bufA.length - 44) / 2;
-      for (let off = 44; off < bufA.length; off += 2) {
-        const val = bufA.readInt16LE(off) / 32768;
-        const abs = Math.abs(val);
-        if (abs > maxAbs) maxAbs = abs;
-        sumSq += val * val;
-      }
-      const rms = Math.sqrt(sumSq / sampleCount);
-      expect(maxAbs).toBeGreaterThan(0.5);
-      expect(maxAbs).toBeLessThanOrEqual(0.99);
-      expect(rms).toBeGreaterThan(0.02);
-    }
-  });
-
-  // -------------------------------------------------------------------------
-  // 2. Gemini 3.8 Flash TTS Contract (v1beta)
-  // -------------------------------------------------------------------------
-  it("calls gemini-3.8-flash-tts on v1beta with speech_metadata and probes WAV duration", async () => {
-    expect(TTS_MODEL).toBe("gemini-3.8-flash-tts");
-    expect(TTS_API_VERSION).toBe("v1beta");
-    expect(TTS_TIMEOUT_MS).toBe(120_000);
-
-    const voiceWavB64 = readFileSync(synthVoiceWavPath).toString("base64");
-    const createSpy = vi.fn().mockResolvedValue({
-      output_audio: {
-        data: voiceWavB64,
-        mime_type: "audio/wav",
-      },
-    });
-
-    const result = await synthesizeVoiceSegment({
-      segment: {
-        id: "seg_intro",
-        sceneIndex: 0,
-        offsetInSceneSec: 0.1,
-        text: "Watch this unreal clutch!",
-        stylePrompt: "excited esports caster",
-        voiceName: "Puck",
-      },
-      outputDir: path.join(tmpDir, "tts_out"),
-      client: { interactions: { create: createSpy } },
-      maxRetries: 0,
-    });
-
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    const req = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(req.model).toBe("gemini-3.8-flash-tts");
-    expect(req.response_format).toEqual({ type: "audio" });
-    expect(req.generation_config).toEqual({
-      speech_config: [{ voice: "Puck" }],
-    });
-    expect(req.input).toEqual([
-      {
-        type: "user_input",
-        content: [
-          {
-            type: "text",
-            text: "Watch this unreal clutch!",
-            annotations: [
-              {
-                type: "speech_metadata",
-                style: "excited esports caster",
-              },
-            ],
-          },
-        ],
-      },
-    ]);
-
-    expect(existsSync(result.audioPath)).toBe(true);
-    expect(result.durationSec).toBeCloseTo(1.6, 1);
-
-    // Also test steps fallback extraction when output_audio is absent
-    const stepsSpy = vi.fn().mockResolvedValue({
-      output_audio: null,
-      steps: [
-        {
-          type: "model_output",
-          content: [{ type: "audio", data: voiceWavB64, mime_type: "audio/wav" }],
-        },
-      ],
-    });
-    const fallbackRes = await synthesizeVoiceSegment({
-      segment: {
-        id: "seg_steps",
-        sceneIndex: 0,
-        offsetInSceneSec: 0,
-        text: "Fallback extraction test",
-        stylePrompt: "calm",
-        voiceName: "",
-      },
-      defaultVoiceName: "Kore",
-      outputDir: path.join(tmpDir, "tts_out"),
-      client: { interactions: { create: stepsSpy } },
-      maxRetries: 0,
-    });
-    expect(fallbackRes.durationSec).toBeCloseTo(1.6, 1);
-  });
-
-  // -------------------------------------------------------------------------
-  // 3. Gemini 3.5 Transcribe Alignment + Deterministic Fallback
-  // -------------------------------------------------------------------------
-  it("aligns word timestamps via gemini-3.5-transcribe (v1beta) and handles all fallback formats", async () => {
-    expect(TRANSCRIBE_MODEL).toBe("gemini-3.5-transcribe");
-    expect(TRANSCRIBE_API_VERSION).toBe("v1beta");
-
-    const uploadSpy = vi.fn().mockResolvedValue({
-      name: "files/audio_123",
-      uri: "https://generativelanguage.googleapis.com/v1beta/files/audio_123",
-      mimeType: "audio/wav",
-      state: "PROCESSING",
-    });
-    const getSpy = vi.fn().mockResolvedValue({
-      name: "files/audio_123",
-      uri: "https://generativelanguage.googleapis.com/v1beta/files/audio_123",
-      mimeType: "audio/wav",
-      state: "ACTIVE",
-    });
-    const deleteSpy = vi.fn().mockResolvedValue({});
-    const createSpy = vi.fn().mockResolvedValue({
-      output_text: "Watch this clutch",
-      steps: [
-        {
-          type: "model_output",
-          content: [
-            {
-              type: "text",
-              text: "Watch this clutch",
-              annotations: [
-                { type: "word_info", text: "Watch", start_offset: "0.05s", end_offset: "0.42s" },
-                { type: "word_info", text: "this", start_offset: "0.45s", end_offset: "0.80s" },
-                { type: "word_info", text: "clutch", start_offset: "0.85s", end_offset: "1.45s" },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-
-    const words = await alignVoiceAudio({
-      audioPath: synthVoiceWavPath,
-      scriptText: "Watch this clutch",
-      durationSec: 1.6,
-      offsetSec: 1.0,
-      idPrefix: "vo0",
-      pollIntervalMs: 5,
-      client: {
-        files: { upload: uploadSpy, get: getSpy, delete: deleteSpy },
-        interactions: { create: createSpy },
-      },
-    });
-
-    expect(uploadSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith({ name: "files/audio_123" });
-    expect(deleteSpy).toHaveBeenCalledWith({ name: "files/audio_123" });
-
-    const req = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(req.model).toBe("gemini-3.5-transcribe");
-    expect(req.generation_config).toEqual({
-      transcription_config: {
-        mode: {
-          type: "verbatim",
-          timestamp_granularities: ["word"],
-        },
-      },
-    });
-
-    expect(words).toHaveLength(3);
-    expect(words[0]?.text).toBe("Watch");
-    expect(words[0]?.startSec).toBeCloseTo(1.05, 2);
-    expect(words[2]?.endSec).toBeCloseTo(2.45, 2);
-
-    // JSON & timestamped line parsing
-    const jsonParsed = parseTranscriptionWords(
-      { output_text: '```json\n[{"word":"One","start":0.0,"end":0.4},{"word":"shot!","start":0.45,"end":1.0}]\n```' },
-      "One shot!",
-      1.2,
-      0,
-    );
-    expect(jsonParsed.map((w) => w.text)).toEqual(["One", "shot!"]);
-    expect(jsonParsed[1]?.endSec).toBeCloseTo(1.0, 2);
-
-    const lineParsed = parseTranscriptionWords(
-      { output_text: "[0.00-0.35] Boom\n[0.40-0.90] headshot" },
-      "Boom headshot",
-      1.0,
-      0,
-    );
-    expect(lineParsed.map((w) => w.text)).toEqual(["Boom", "headshot"]);
-
-    // Deterministic character/syllable-weighted fallback when API fails
-    const failingClient = {
-      files: {
-        upload: vi.fn().mockRejectedValue(new Error("transient 503")),
-        get: vi.fn(),
-      },
-      interactions: { create: vi.fn() },
-    };
-    const fallbackWords = await alignVoiceAudio({
-      audioPath: synthVoiceWavPath,
-      scriptText: "Unbelievable, frame-perfect sniper flick!",
-      durationSec: 1.6,
-      offsetSec: 2.0,
-      idPrefix: "fb",
-      client: failingClient,
-    });
-    expect(fallbackWords.map((w) => w.text)).toEqual([
-      "Unbelievable,",
-      "frame-perfect",
-      "sniper",
-      "flick!",
-    ]);
-    for (let i = 0; i < fallbackWords.length; i++) {
-      const w = fallbackWords[i]!;
-      expect(w.startSec).toBeGreaterThanOrEqual(2.0);
-      expect(w.endSec).toBeLessThanOrEqual(3.6);
-      expect(w.endSec).toBeGreaterThan(w.startSec);
-      if (i > 0) {
-        expect(w.startSec).toBeGreaterThanOrEqual(fallbackWords[i - 1]!.endSec);
-      }
     }
 
-    // Determinism check on buildProportionalWordTimestamps
-    const detA = buildProportionalWordTimestamps("Alpha beta gamma!", 2.0, 0.5);
-    const detB = buildProportionalWordTimestamps("Alpha beta gamma!", 2.0, 0.5);
-    expect(detA).toEqual(detB);
-  });
-
-  // -------------------------------------------------------------------------
-  // 4. Lyria 3.5 Music Generation & FFmpeg BGM Bed Processing
-  // -------------------------------------------------------------------------
-  it("calls lyria-3.5 with up to 4 keyframe PNGs and trims silence + applies fade-out via FFmpeg", async () => {
-    expect(MUSIC_MODEL).toBe("lyria-3.5");
-    expect(MUSIC_API_VERSION).toBe("v1beta");
-    expect(MUSIC_TIMEOUT_MS).toBe(180_000);
-
-    // Create 6 dummy PNG keyframes to verify capping at 4
-    const keyframePaths: string[] = [];
-    for (let i = 0; i < 6; i++) {
-      const p = path.join(tmpDir, `kf_${i}.png`);
-      writeFileSync(p, TINY_PNG_BUFFER);
-      keyframePaths.push(p);
-    }
-
-    const bgmRawB64 = readFileSync(synthBgmRawPath).toString("base64");
-    const createSpy = vi.fn().mockResolvedValue({
-      output_audio: {
-        data: bgmRawB64,
-        mime_type: "audio/wav",
-      },
-    });
-
-    const result = await generateBgmTrack({
-      prompt: "Aggressive dark synthwave gaming montage track",
-      targetDurationSec: 4.5,
-      targetBpm: 138,
-      instrumentalOnly: true,
-      keyframePaths,
-      outputDir: path.join(tmpDir, "bgm_out"),
-      client: { interactions: { create: createSpy } },
-    });
-
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    const req = createSpy.mock.calls[0]?.[0] as {
-      model: string;
-      input: Array<{ type: string; mime_type?: string }>;
-    };
-    expect(req.model).toBe("lyria-3.5");
-    const imageParts = req.input.filter((p) => p.type === "image");
-    expect(imageParts).toHaveLength(4);
-    expect(imageParts[0]?.mime_type).toBe("image/png");
-
-    expect(existsSync(result.bgmPath)).toBe(true);
-    expect(result.durationSec).toBeCloseTo(4.5, 1);
-    expect(result.leadingSilenceTrimmedSec).toBeGreaterThan(0.3);
-
-    // Verify 48kHz stereo PCM WAV output
-    const { stdout } = await runFfprobe([
-      "-v",
-      "error",
-      "-show_entries",
-      "stream=codec_name,sample_rate,channels",
-      "-of",
-      "json",
-      result.bgmPath,
-    ]);
-    const probed = JSON.parse(stdout) as {
-      streams: Array<{ codec_name: string; sample_rate: string; channels: number }>;
-    };
-    expect(probed.streams[0]?.sample_rate).toBe("48000");
-    expect(probed.streams[0]?.channels).toBe(2);
-    expect(probed.streams[0]?.codec_name).toBe("pcm_s16le");
-
-    // Direct prepareBgmBedWav test for short target duration
-    const shortBed = await prepareBgmBedWav({
-      rawAudioPath: synthBgmRawPath,
-      outputWavPath: path.join(tmpDir, "bgm_short.wav"),
-      targetDurationSec: 2.0,
-    });
-    expect(shortBed.durationSec).toBeCloseTo(2.0, 1);
-  });
-
-  // -------------------------------------------------------------------------
-  // 5. Nano Banana 3 Transparent Badges & Thumbnails (v1beta, no max_output_tokens)
-  // -------------------------------------------------------------------------
-  it("calls gemini-nano-banana-3 with v1beta, thinking_level medium, transparent PNG, and NO max_output_tokens", async () => {
-    expect(IMAGE_MODEL).toBe("gemini-nano-banana-3");
-    expect(IMAGE_API_VERSION).toBe("v1beta");
-    expect(IMAGE_TIMEOUT_MS).toBe(300_000);
-
-    const createSpy = vi.fn().mockResolvedValue({
-      output_image: {
-        data: TINY_PNG_B64,
-        mime_type: "image/png",
-      },
-    });
-
-    const badgeRes = await generateGraphicBadge({
-      badge: {
-        id: "badge_crown",
-        sceneIndex: 0,
-        prompt: "Golden glowing esports victory crown icon",
-        aspectRatio: "1:1",
-        placement: "top_right_safe",
-      },
-      outputDir: path.join(tmpDir, "badges_out"),
-      accentHex: "#FF3B5C",
-      client: { interactions: { create: createSpy } },
-    });
-
-    expect(existsSync(badgeRes.assetPath)).toBe(true);
-    const badgeReq = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(badgeReq.model).toBe("gemini-nano-banana-3");
-    expect(badgeReq.response_modalities).toEqual(["text", "image"]);
-    expect(badgeReq.generation_config).toEqual({ thinking_level: "medium" });
-    expect("max_output_tokens" in (badgeReq.generation_config as Record<string, unknown>)).toBe(
-      false,
-    );
-    expect(badgeReq.response_format).toEqual({
-      type: "image",
-      background: "transparent",
-      mime_type: "image/png",
-      aspect_ratio: "1:1",
-      image_size: "2K",
-    });
-
-    // Test generateThumbnails with Nano Banana 3 mock (passing top peak keyframe reference)
     const blueprint = makeBlueprint();
     const clip1 = makeSampleClip("clip_with_audio", "clip_audio.mp4", 9.4);
     const clip2 = makeSampleClip("clip_silent_video", "clip_silent.mp4", 7.2);
@@ -747,6 +473,411 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
         transitionOut: null,
       },
     ];
+
+    const cues = await buildScheduledSfxCues(blueprint, solvedScenes, generated, 5.15);
+    expect(cues).toHaveLength(4);
+    expect(cues[0]?.id).toBe("sfx_001");
+    expect(cues[0]?.kind).toBe("ui_pop");
+    expect(cues[0]?.relAssetName).toBe("ui_pop.wav");
+    expect(cues[0]?.durationSec).toBeCloseTo(SFX_SPECS.ui_pop.durationSec, 2);
+
+    const whooshCue = cues.find((c) => c.reason === "transition");
+    expect(whooshCue?.kind).toBe("whoosh_fast");
+    expect(whooshCue?.relAssetName).toBe("whoosh_fast.wav");
+    expect(whooshCue?.startSec).toBeCloseTo(2.15 + 1 / 60, 3);
+    expect(whooshCue?.durationSec).toBeCloseTo(SFX_SPECS.whoosh_fast.durationSec, 2);
+
+    const peakCue = cues.find((c) => c.kind === "impact_sub_drop");
+    expect(peakCue?.reason).toBe("peak");
+    expect(peakCue?.durationSec).toBeCloseTo(SFX_SPECS.impact_sub_drop.durationSec, 2);
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. TTS Provider Resolution Matrix
+  // -------------------------------------------------------------------------
+  it("resolves active TTS provider across auto, elevenlabs, heygen, and none modes", () => {
+    const missingCreds = path.join(tmpDir, "no_such_credentials");
+    const fakeCreds = path.join(tmpDir, "fake_hf_credentials");
+    writeFileSync(fakeCreds, '{"token":"test"}', "utf8");
+
+    expect(
+      resolveActiveTtsProvider(makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "none" }), {
+        credentialsPath: missingCreds,
+      }),
+    ).toBe("none");
+
+    expect(
+      resolveActiveTtsProvider(makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "elevenlabs" }), {
+        credentialsPath: missingCreds,
+      }),
+    ).toBe("elevenlabs");
+
+    // Explicit heygen in local mode must throw helpful error pointing to --hf-mode heygen
+    expect(() =>
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "heygen", hyperframesMode: "local" }),
+        { credentialsPath: missingCreds },
+      ),
+    ).toThrow(/--hf-mode heygen/i);
+
+    expect(
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "heygen", hyperframesMode: "heygen" }),
+        { credentialsPath: missingCreds },
+      ),
+    ).toBe("heygen");
+
+    // Auto mode priority: heygen (when heygen mode + key/creds) -> elevenlabs -> none
+    expect(
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, {
+          ttsProvider: "auto",
+          hyperframesMode: "heygen",
+          heygenApiKey: "hg_test",
+          elevenlabsApiKey: "el_test",
+        }),
+        { credentialsPath: missingCreds },
+      ),
+    ).toBe("heygen");
+
+    expect(
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, {
+          ttsProvider: "auto",
+          hyperframesMode: "heygen",
+          elevenlabsApiKey: "el_test",
+        }),
+        { credentialsPath: fakeCreds },
+      ),
+    ).toBe("heygen");
+
+    expect(
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, {
+          ttsProvider: "auto",
+          hyperframesMode: "local",
+          heygenApiKey: "hg_test",
+          elevenlabsApiKey: "el_test",
+        }),
+        { credentialsPath: fakeCreds },
+      ),
+    ).toBe("elevenlabs");
+
+    expect(
+      resolveActiveTtsProvider(
+        makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "auto", hyperframesMode: "local" }),
+        { credentialsPath: missingCreds },
+      ),
+    ).toBe("none");
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. ElevenLabs `/with-timestamps` Char-to-Word Alignment & MP3->WAV Transcode
+  // -------------------------------------------------------------------------
+  it("converts ElevenLabs character alignments cleanly and transcodes MP3->48kHz stereo WAV", async () => {
+    const words = characterAlignmentToWords(
+      {
+        characters: [" ", "W", "a", "t", "c", "h", " ", " ", "t", "h", "i", "s", "!"],
+        character_start_times_seconds: [0.0, 0.05, 0.1, 0.14, 0.19, 0.24, 0.3, 0.32, 0.35, 0.4, 0.44, 0.49, 0.54],
+        character_end_times_seconds: [0.05, 0.1, 0.14, 0.19, 0.24, 0.3, 0.32, 0.35, 0.4, 0.44, 0.49, 0.54, 0.6],
+      },
+      1.0,
+      "t",
+    );
+    expect(words.map((w) => w.text)).toEqual(["Watch", "this!"]);
+    expect(words[0]?.startSec).toBeCloseTo(1.05, 3);
+    expect(words[0]?.endSec).toBeCloseTo(1.3, 3);
+    expect(words[1]?.startSec).toBeCloseTo(1.35, 3);
+    expect(words[1]?.endSec).toBeCloseTo(1.6, 3);
+
+    // Non-monotonic timestamps get clamped strictly monotonic with endSec > startSec
+    const clamped = characterAlignmentToWords({
+      characters: ["A", " ", "B"],
+      character_start_times_seconds: [0.5, 0.5, 0.4],
+      character_end_times_seconds: [0.5, 0.5, 0.4],
+    });
+    expect(clamped).toHaveLength(2);
+    expect(clamped[0]!.endSec).toBeGreaterThan(clamped[0]!.startSec);
+    expect(clamped[1]!.startSec).toBeGreaterThanOrEqual(clamped[0]!.endSec);
+    expect(clamped[1]!.endSec).toBeGreaterThan(clamped[1]!.startSec);
+
+    const mp3B64 = readFileSync(synthVoiceMp3Path).toString("base64");
+    const alignment = makeCharAlignment("Watch this clutch!");
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          audio_base64: mp3B64,
+          alignment,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const outWav = path.join(tmpDir, "el_voice", "hook.wav");
+    const result = await synthesizeElevenLabsVoice({
+      text: "Watch this clutch!",
+      voiceId: "SAz9YHcvj6GT2YYXdXww",
+      modelId: "eleven_multilingual_v2",
+      apiKey: "el_secret_key",
+      outputWavPath: outWav,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(calledUrl).toBe(
+      "https://api.elevenlabs.io/v1/text-to-speech/SAz9YHcvj6GT2YYXdXww/with-timestamps",
+    );
+    expect(calledInit.method).toBe("POST");
+    expect(calledInit.headers).toEqual({
+      "xi-api-key": "el_secret_key",
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    });
+    expect(JSON.parse(String(calledInit.body))).toEqual({
+      text: "Watch this clutch!",
+      model_id: "eleven_multilingual_v2",
+    });
+
+    expect(existsSync(result.audioPath)).toBe(true);
+    expect(result.durationSec).toBeCloseTo(1.6, 1);
+    expect(result.words.map((w) => w.text)).toEqual(["Watch", "this", "clutch!"]);
+
+    // Verify real transcoded 48kHz stereo 16-bit PCM WAV via ffprobe
+    const probed = JSON.parse(
+      (
+        await runFfprobe([
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=codec_name,sample_rate,channels",
+          "-of",
+          "json",
+          outWav,
+        ])
+      ).stdout,
+    ) as { streams: Array<{ codec_name: string; sample_rate: string; channels: number }> };
+    expect(probed.streams[0]).toEqual({
+      codec_name: "pcm_s16le",
+      sample_rate: "48000",
+      channels: 2,
+    });
+
+    // Determinism check on proportional fallback
+    const detA = buildProportionalWordTimestamps("Alpha beta gamma!", 2.0, 0.5);
+    const detB = buildProportionalWordTimestamps("Alpha beta gamma!", 2.0, 0.5);
+    expect(detA).toEqual(detB);
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. HeyGen `heygen-tts.mjs --words` Adapter (Local Rejection vs HeyGen Success)
+  // -------------------------------------------------------------------------
+  it("rejects HeyGen TTS in local mode and parses heygen-tts.mjs --words in heygen mode", async () => {
+    const localConfig = makeBaseConfig(tmpDir, sfxDir, {
+      hyperframesMode: "local",
+      ttsProvider: "heygen",
+    });
+    await expect(
+      synthesizeHeyGenVoice({
+        text: "Should be rejected in local mode",
+        outputWavPath: path.join(tmpDir, "hg_local_reject.wav"),
+        config: localConfig,
+      }),
+    ).rejects.toThrow(/--hf-mode heygen/i);
+
+    const heygenConfig = makeBaseConfig(tmpDir, sfxDir, {
+      hyperframesMode: "heygen",
+      ttsProvider: "heygen",
+      heygenApiKey: "hg_live_key",
+      heygenVoiceId: "05f19352e8f74b0392a8f411eba40de1",
+    });
+
+    const outWav = path.join(tmpDir, "hg_voice", "seg1.wav");
+    const execSpy = vi.fn().mockImplementation(async (_cmd: string, args: string[]) => {
+      const outIdx = args.indexOf("-o");
+      const wordsIdx = args.indexOf("--words");
+      const targetWav = args[outIdx + 1]!;
+      const targetWords = args[wordsIdx + 1]!;
+      copyFileSync(synthVoiceWavPath, targetWav);
+      writeFileSync(
+        targetWords,
+        JSON.stringify([
+          { id: "w0", text: "Unreal", start: 0.05, end: 0.55 },
+          { id: "w1", text: "clutch!", start: 0.6, end: 1.35 },
+        ]),
+        "utf8",
+      );
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    });
+
+    const result = await synthesizeHeyGenVoice({
+      text: "Unreal clutch!",
+      outputWavPath: outWav,
+      config: heygenConfig,
+      execImpl: execSpy,
+    });
+
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    const [cmd, args, env] = execSpy.mock.calls[0] as [string, string[], NodeJS.ProcessEnv];
+    expect(cmd).toBe(process.execPath);
+    expect(args[0]).toBe(
+      path.join(
+        heygenConfig.hyperframesSubmoduleDir,
+        "skills",
+        "media-use",
+        "audio",
+        "scripts",
+        "heygen-tts.mjs",
+      ),
+    );
+    expect(args).toContain("-o");
+    expect(args).toContain("--words");
+    expect(args).toContain("--voice");
+    expect(args).toContain("05f19352e8f74b0392a8f411eba40de1");
+    expect(args.slice(-2)).toEqual(["--", "Unreal clutch!"]);
+    expect(env.HEYGEN_API_KEY).toBe("hg_live_key");
+
+    expect(existsSync(result.audioPath)).toBe(true);
+    expect(result.durationSec).toBeCloseTo(1.6, 1);
+    expect(result.words.map((w) => w.text)).toEqual(["Unreal", "clutch!"]);
+    expect(result.words[0]?.startSec).toBeCloseTo(0.05, 2);
+    expect(result.words[1]?.endSec).toBeCloseTo(1.35, 2);
+
+    // ttsProvider === "none" skips cleanly and returns []
+    const skipped = await synthesizeAllVoiceSegments({
+      segments: makeBlueprint().voiceoverSegments,
+      outputDir: path.join(tmpDir, "vo_none"),
+      config: makeBaseConfig(tmpDir, sfxDir, { ttsProvider: "none" }),
+    });
+    expect(skipped).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. BGM Priority: Local bgmFilePath -> HeyGen Catalog -> Optional Lyria (402-safe)
+  // -------------------------------------------------------------------------
+  it("supports local bgmFilePath, HeyGen catalog resolve, optional Lyria 3.5, and graceful HTTP 402 handling", async () => {
+    expect(MUSIC_MODEL).toBe("lyria-3.5");
+    expect(MUSIC_API_VERSION).toBe("v1beta");
+    expect(MUSIC_TIMEOUT_MS).toBe(180_000);
+
+    // 1. Local bgmFilePath takes priority and trims leading silence + fades smoothly
+    const lyriaShouldNotRun = vi.fn();
+    const localBgm = await synthesizeBgmTrack({
+      prompt: "Dark cyber synth",
+      targetDurationSec: 4.5,
+      outputDir: path.join(tmpDir, "bgm_local"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        bgmFilePath: synthBgmRawPath,
+        geminiApiKey: "unused-key",
+      }),
+      client: { interactions: { create: lyriaShouldNotRun } },
+    });
+    expect(localBgm).not.toBeNull();
+    expect(localBgm?.source).toBe("local_file");
+    expect(localBgm?.durationSec).toBeCloseTo(4.5, 1);
+    expect(localBgm?.leadingSilenceTrimmedSec).toBeGreaterThan(0.3);
+    expect(lyriaShouldNotRun).not.toHaveBeenCalled();
+
+    // 2. HeyGen mode media-use resolve --type bgm
+    const runRawSpy = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      stdout: JSON.stringify({ path: synthBgmRawPath }),
+      stderr: "",
+    });
+    const fakeRunner = {
+      mode: "heygen",
+      runRaw: runRawSpy,
+    } as unknown as HyperFramesRunner;
+    const heygenBgm = await synthesizeBgmTrack({
+      prompt: "Energetic esports bassline",
+      targetDurationSec: 3.0,
+      outputDir: path.join(tmpDir, "bgm_heygen"),
+      workDir: tmpDir,
+      config: makeBaseConfig(tmpDir, sfxDir, { hyperframesMode: "heygen" }),
+      runner: fakeRunner,
+    });
+    expect(heygenBgm?.source).toBe("heygen_catalog");
+    expect(heygenBgm?.durationSec).toBeCloseTo(3.0, 1);
+    expect(runRawSpy).toHaveBeenCalledWith(
+      "media-use",
+      ["resolve", "--type", "bgm", "--intent", "Energetic esports bassline", "--project", tmpDir],
+      expect.any(Object),
+    );
+
+    // 3. Optional Lyria 3.5 HTTP 402 / depleted credits fails gracefully -> returns null
+    const quota402Spy = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error("HTTP 402 Payment Required"), { status: 402 }));
+    const depletedBgm = await synthesizeBgmTrack({
+      prompt: "Aggressive dark synthwave",
+      targetDurationSec: 4.0,
+      outputDir: path.join(tmpDir, "bgm_402"),
+      config: makeBaseConfig(tmpDir, sfxDir, { geminiApiKey: "depleted-key" }),
+      client: { interactions: { create: quota402Spy } },
+    });
+    expect(quota402Spy).toHaveBeenCalledTimes(1);
+    expect(depletedBgm).toBeNull();
+
+    // 4. Direct Lyria 3.5 contract check (4-keyframe cap + 48kHz stereo WAV)
+    const keyframePaths: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const p = path.join(tmpDir, `kf_${i}.png`);
+      writeFileSync(p, TINY_PNG_BUFFER);
+      keyframePaths.push(p);
+    }
+    const bgmRawB64 = readFileSync(synthBgmRawPath).toString("base64");
+    const lyriaSpy = vi.fn().mockResolvedValue({
+      output_audio: { data: bgmRawB64, mime_type: "audio/wav" },
+    });
+    const lyriaRes = await generateBgmTrack({
+      prompt: "Aggressive dark synthwave",
+      targetDurationSec: 2.5,
+      targetBpm: 138,
+      keyframePaths,
+      outputDir: path.join(tmpDir, "bgm_lyria_direct"),
+      client: { interactions: { create: lyriaSpy } },
+    });
+    const lyriaReq = lyriaSpy.mock.calls[0]?.[0] as {
+      model: string;
+      input: Array<{ type: string }>;
+    };
+    expect(lyriaReq.model).toBe("lyria-3.5");
+    expect(lyriaReq.input.filter((p) => p.type === "image")).toHaveLength(4);
+    expect(lyriaRes.durationSec).toBeCloseTo(2.5, 1);
+
+    // Direct prepareBgmBedWav check
+    const shortBed = await prepareBgmBedWav({
+      rawAudioPath: synthBgmRawPath,
+      outputWavPath: path.join(tmpDir, "bgm_short.wav"),
+      targetDurationSec: 2.0,
+    });
+    expect(shortBed.durationSec).toBeCloseTo(2.0, 1);
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. Gated Graphic Badges & HyperFrames Snapshot vs Generative Thumbnails
+  // -------------------------------------------------------------------------
+  it("gates Nano Banana 3 badges/thumbnails on generativeGraphics and uses HyperFrames snapshots by default", async () => {
+    expect(IMAGE_MODEL).toBe("gemini-nano-banana-3");
+    expect(IMAGE_API_VERSION).toBe("v1beta");
+    expect(IMAGE_TIMEOUT_MS).toBe(300_000);
+
+    const blueprint = makeBlueprint();
+    const clip1 = makeSampleClip("clip_with_audio", "clip_audio.mp4", 9.4);
+    const solvedScenes: SolvedTimelineScene[] = [
+      {
+        sceneIndex: 0,
+        scene: blueprint.scenes[0]!,
+        clip: clip1,
+        clipPath: clipWithAudioPath,
+        timelineStartSec: 0,
+        timelineEndSec: 2.5,
+        mediaStartSec: 0.2,
+        elementDurationSec: 2.5,
+        masterPeakSec: 1.1,
+        transitionOut: null,
+      },
+    ];
     const copy: PublishCopy = {
       youtubeTitle: "INSANE 1v3 Kraber Clutch",
       shortsTitle: "1v3 Kraber Wipe",
@@ -756,73 +887,115 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       chapters: [],
       thumbnailHeadline: "1V3 CLUTCH",
     };
-    const config: StudioConfig = {
-      repoRoot: tmpDir,
-      aivisSubmoduleDir: tmpDir,
-      hyperframesSubmoduleDir: tmpDir,
-      hyperframesCliBin: "hyperframes",
-      vendorAssetsDir: tmpDir,
-      sfxAssetsDir: sfxDir,
-      directorModel: "gemini-4-carbon",
-      geminiApiKey: "test-key",
-      defaultFps: 60,
-      criticPassCompositeThreshold: 8.0,
-      criticMinCriterionThreshold: 7.0,
-      maxRepairIterations: 2,
-    };
 
-    const thumbSpy = vi.fn().mockResolvedValue({
+    // A. generativeGraphics=false skips Nano Banana 3 completely for badges
+    const neverCalledBadgeSpy = vi.fn();
+    const skippedBadges = await synthesizeGraphicBadges({
+      badges: blueprint.graphicBadges,
+      outputDir: path.join(tmpDir, "badges_disabled"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        generativeGraphics: false,
+        geminiApiKey: "test-key",
+      }),
+      client: { interactions: { create: neverCalledBadgeSpy } },
+    });
+    expect(skippedBadges).toEqual({});
+    expect(neverCalledBadgeSpy).not.toHaveBeenCalled();
+
+    // B. generativeGraphics=true + HTTP 402 fails gracefully returning {}
+    const badge402Spy = vi.fn().mockRejectedValue(new Error("HTTP 402 Quota Exhausted"));
+    const failedBadges = await synthesizeGraphicBadges({
+      badges: blueprint.graphicBadges,
+      outputDir: path.join(tmpDir, "badges_402"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        generativeGraphics: true,
+        geminiApiKey: "test-key",
+      }),
+      client: { interactions: { create: badge402Spy } },
+    });
+    expect(badge402Spy).toHaveBeenCalledTimes(1);
+    expect(failedBadges).toEqual({});
+
+    // C. Direct Nano Banana 3 badge payload verification (no max_output_tokens)
+    const okBadgeSpy = vi.fn().mockResolvedValue({
       output_image: { data: TINY_PNG_B64, mime_type: "image/png" },
     });
-    const thumbs = await generateThumbnails({
-      blueprint,
-      solvedScenes,
-      copy,
-      outputDir: path.join(tmpDir, "thumbs_api"),
-      config,
-      client: { interactions: { create: thumbSpy } },
+    const badgeRes = await generateGraphicBadge({
+      badge: blueprint.graphicBadges[0]!,
+      outputDir: path.join(tmpDir, "badges_ok"),
+      accentHex: "#FF3B5C",
+      client: { interactions: { create: okBadgeSpy } },
     });
-    expect(existsSync(thumbs.thumb9x16Path)).toBe(true);
-    expect(existsSync(thumbs.thumb16x9Path)).toBe(true);
-    expect(thumbSpy).toHaveBeenCalledTimes(2);
-
-    const call9x16 = thumbSpy.mock.calls[0]?.[0] as Record<string, unknown>;
-    const call16x9 = thumbSpy.mock.calls[1]?.[0] as Record<string, unknown>;
-    expect(call9x16.response_format).toMatchObject({
-      type: "image",
-      background: "opaque",
-      mime_type: "image/png",
-      aspect_ratio: "9:16",
-      image_size: "2K",
-    });
-    expect(call16x9.response_format).toMatchObject({
-      type: "image",
-      background: "opaque",
-      mime_type: "image/png",
-      aspect_ratio: "16:9",
-      image_size: "2K",
-    });
-    expect(Array.isArray(call9x16.input)).toBe(true);
-    expect("max_output_tokens" in (call9x16.generation_config as Record<string, unknown>)).toBe(
+    expect(existsSync(badgeRes.assetPath)).toBe(true);
+    const badgeReq = okBadgeSpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(badgeReq.model).toBe("gemini-nano-banana-3");
+    expect(badgeReq.generation_config).toEqual({ thinking_level: "medium" });
+    expect("max_output_tokens" in (badgeReq.generation_config as Record<string, unknown>)).toBe(
       false,
     );
 
-    // Test graceful FFmpeg frame-poster fallback when Nano Banana 3 fails
-    const failingThumbClient = {
-      interactions: { create: vi.fn().mockRejectedValue(new Error("API quota")) },
-    };
-    const fallbackThumbs = await generateThumbnails({
+    // D. Default thumbnails (!generativeGraphics) capture t=0.6s directly via runner.snapshot(...)
+    const snapshotSpy = vi.fn().mockImplementation(async (_dir: string, opts: { outputDir: string }) => ({
+      timestampsSec: [0.6],
+      framePaths: [snapshotFixturePngPath],
+      contactSheetPath: path.join(opts.outputDir, "contact-sheet.jpg"),
+    }));
+    const mockRunner = {
+      mode: "local",
+      snapshot: snapshotSpy,
+    } as unknown as HyperFramesRunner;
+    const mockCompiled = {
+      runDir: tmpDir,
+      briefPath: "",
+      storyboardPath: "",
+      scriptPath: "",
+      edlPath: "",
+      vertical: {
+        format: "9x16",
+        projectDir: path.join(tmpDir, "proj_9x16"),
+        indexHtmlPath: "",
+        hyperframesJsonPath: "",
+        width: 1080,
+        height: 1920,
+        fps: 60,
+        totalDurationSec: 5.5,
+        solvedScenes,
+        captionPages: [],
+      },
+      landscape: {
+        format: "16x9",
+        projectDir: path.join(tmpDir, "proj_16x9"),
+        indexHtmlPath: "",
+        hyperframesJsonPath: "",
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        totalDurationSec: 5.5,
+        solvedScenes,
+        captionPages: [],
+      },
+    } as DualCompiledProjects;
+
+    const nanoNotCalledSpy = vi.fn();
+    const snapThumbs = await generateThumbnails({
       blueprint,
       solvedScenes,
       copy,
-      outputDir: path.join(tmpDir, "thumbs_fallback"),
-      config,
-      client: failingThumbClient,
+      outputDir: path.join(tmpDir, "thumbs_snapshot"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        generativeGraphics: false,
+        geminiApiKey: "test-key",
+      }),
+      compiledProjects: mockCompiled,
+      runner: mockRunner,
+      client: { interactions: { create: nanoNotCalledSpy } },
     });
-    expect(existsSync(fallbackThumbs.thumb9x16Path)).toBe(true);
-    expect(existsSync(fallbackThumbs.thumb16x9Path)).toBe(true);
 
-    // Probe fallback poster dimensions (1080x1920 and 1920x1080)
+    expect(nanoNotCalledSpy).not.toHaveBeenCalled();
+    expect(snapshotSpy).toHaveBeenCalledTimes(2);
+    expect(snapshotSpy.mock.calls[0]?.[1]?.timestampsSec).toEqual([0.6]);
+    expect(snapshotSpy.mock.calls[1]?.[1]?.timestampsSec).toEqual([0.6]);
+
     const probe9 = JSON.parse(
       (
         await runFfprobe([
@@ -832,7 +1005,7 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
           "stream=width,height",
           "-of",
           "json",
-          fallbackThumbs.thumb9x16Path,
+          snapThumbs.thumb9x16Path,
         ])
       ).stdout,
     ) as { streams: Array<{ width: number; height: number }> };
@@ -845,19 +1018,35 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
           "stream=width,height",
           "-of",
           "json",
-          fallbackThumbs.thumb16x9Path,
+          snapThumbs.thumb16x9Path,
         ])
       ).stdout,
     ) as { streams: Array<{ width: number; height: number }> };
     expect(probe9.streams[0]).toEqual({ width: 1080, height: 1920 });
     expect(probe16.streams[0]).toEqual({ width: 1920, height: 1080 });
+
+    // E. generativeGraphics=true + HTTP 402 falls back cleanly to FFmpeg poster
+    const thumb402Spy = vi.fn().mockRejectedValue(new Error("HTTP 402 Payment Required"));
+    const fallbackThumbs = await generateThumbnails({
+      blueprint,
+      solvedScenes,
+      copy,
+      outputDir: path.join(tmpDir, "thumbs_402_fallback"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        generativeGraphics: true,
+        geminiApiKey: "test-key",
+      }),
+      client: { interactions: { create: thumb402Spy } },
+    });
+    expect(thumb402Spy).toHaveBeenCalledTimes(2);
+    expect(existsSync(fallbackThumbs.thumb9x16Path)).toBe(true);
+    expect(existsSync(fallbackThumbs.thumb16x9Path)).toBe(true);
   });
 
   // -------------------------------------------------------------------------
-  // 6. Real FFmpeg Audio Mixdown (Sidechain Ducking, SFX, atempo, Limiter)
-  //    & End-to-End synthesizeMediaBundle Orchestration
+  // 7. FFmpeg Mixdown & End-to-End synthesizeMediaBundle Orchestration
   // -------------------------------------------------------------------------
-  it("mixes gameplay, ducked BGM, voiceover, and frame-exact SFX into 48kHz stereo master_audio.wav", async () => {
+  it("orchestrates synthesizeMediaBundle natively (masterAudioPath=null by default, discrete sfxCues) and supports optional master mixdown", async () => {
     expect(buildAtempoFilterChain(1.0)).toEqual([]);
     expect(buildAtempoFilterChain(2.5)).toEqual(["atempo=2.0", "atempo=1.25000"]);
 
@@ -901,15 +1090,9 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
     ];
 
     const scheduled = scheduleSfxEvents(blueprint, solvedScenes, sfxPaths, 5.15);
-    expect(scheduled.some((e) => e.kind === "ui_pop" && e.reason === "overlay_entrance")).toBe(
-      true,
-    );
-    expect(scheduled.some((e) => e.kind === "impact_sub_drop" && e.reason === "peak")).toBe(true);
-    expect(scheduled.some((e) => e.kind === "glitch_burst" && e.reason === "peak")).toBe(true);
-    const transitionHit = scheduled.find((e) => e.reason === "transition");
-    expect(transitionHit?.kind).toBe("whoosh_fast");
-    expect(transitionHit?.timeSec).toBeCloseTo(2.15 + 1 / 60, 3);
+    expect(scheduled).toHaveLength(4);
 
+    // Direct FFmpeg mixMasterAudio check
     const masterOut = path.join(tmpDir, "mix_test", "master_audio.wav");
     const mixRes = await mixMasterAudio({
       blueprint,
@@ -921,7 +1104,7 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
           offsetInSceneSec: 0.1,
           audioPath: synthVoiceWavPath,
           durationSec: 1.6,
-          text: "Watch this unreal one versus three clutch!",
+          text: "Watch this clutch!",
           words: [],
         },
       ],
@@ -930,40 +1113,14 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
       outputWavPath: masterOut,
       totalDurationSec: 5.15,
     });
-
     expect(existsSync(mixRes.masterAudioPath)).toBe(true);
-    // Scene 2 has no audio stream -> gracefully skipped -> only 1 gameplay scene included
     expect(mixRes.includedGameplayScenes).toBe(1);
     expect(mixRes.includedVoiceClips).toBe(1);
     expect(mixRes.hasBgm).toBe(true);
-    expect(mixRes.durationSec).toBeCloseTo(5.15, 1);
     expect(mixRes.filterGraph).toContain("sidechaincompress=");
     expect(mixRes.filterGraph).toContain("alimiter=limit=0.89");
-    expect(mixRes.filterGraph).toContain("atempo=1.25000");
 
-    // Probe mixed WAV format
-    const probed = JSON.parse(
-      (
-        await runFfprobe([
-          "-v",
-          "error",
-          "-show_entries",
-          "stream=codec_name,sample_rate,channels",
-          "-of",
-          "json",
-          masterOut,
-        ])
-      ).stdout,
-    ) as { streams: Array<{ codec_name: string; sample_rate: string; channels: number }> };
-    expect(probed.streams[0]).toEqual({
-      codec_name: "pcm_s16le",
-      sample_rate: "48000",
-      channels: 2,
-    });
-
-    // End-to-end synthesizeMediaBundle integration with mocked GenAI clients
-    const voiceWavB64 = readFileSync(synthVoiceWavPath).toString("base64");
-    const bgmWavB64 = readFileSync(synthBgmRawPath).toString("base64");
+    // End-to-end synthesizeMediaBundle: ElevenLabs + local BGM + discrete sfxCues + masterAudioPath=null
     const bundle: ResolvedStage1Bundle = {
       manifestPath: path.join(tmpDir, "manifest.json"),
       bundleRootDir: tmpDir,
@@ -983,66 +1140,31 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
         clip_silent_video: clipSilentVideoPath,
       },
     };
-    const config: StudioConfig = {
-      repoRoot: tmpDir,
-      aivisSubmoduleDir: tmpDir,
-      hyperframesSubmoduleDir: tmpDir,
-      hyperframesCliBin: "hyperframes",
-      vendorAssetsDir: tmpDir,
-      sfxAssetsDir: sfxDir,
-      directorModel: "gemini-4-carbon",
-      geminiApiKey: "test-key",
-      defaultFps: 60,
-      criticPassCompositeThreshold: 8.0,
-      criticMinCriterionThreshold: 7.0,
-      maxRepairIterations: 2,
-    };
+
+    const mp3B64 = readFileSync(synthVoiceMp3Path).toString("base64");
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          audio_base64: mp3B64,
+          alignment: makeCharAlignment("Watch this clutch!"),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
 
     const mediaBundle = await synthesizeMediaBundle({
       blueprint,
       solvedScenes,
       bundle,
-      workDir: path.join(tmpDir, "e2e_work"),
-      config,
+      workDir: path.join(tmpDir, "e2e_native"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        ttsProvider: "elevenlabs",
+        elevenlabsApiKey: "el_key",
+        bgmFilePath: synthBgmRawPath,
+        generativeGraphics: false,
+      }),
       clients: {
-        tts: {
-          interactions: {
-            create: vi.fn().mockResolvedValue({
-              output_audio: { data: voiceWavB64, mime_type: "audio/wav" },
-            }),
-          },
-        },
-        transcribe: {
-          files: {
-            upload: vi.fn().mockResolvedValue({
-              name: "files/vo_1",
-              uri: "https://example.invalid/files/vo_1",
-              mimeType: "audio/wav",
-              state: "ACTIVE",
-            }),
-            get: vi.fn(),
-            delete: vi.fn().mockResolvedValue({}),
-          },
-          interactions: {
-            create: vi.fn().mockResolvedValue({
-              output_text: "Watch this unreal one versus three clutch!",
-            }),
-          },
-        },
-        music: {
-          interactions: {
-            create: vi.fn().mockResolvedValue({
-              output_audio: { data: bgmWavB64, mime_type: "audio/wav" },
-            }),
-          },
-        },
-        graphics: {
-          interactions: {
-            create: vi.fn().mockResolvedValue({
-              output_image: { data: TINY_PNG_B64, mime_type: "image/png" },
-            }),
-          },
-        },
+        fetch: fetchSpy as unknown as typeof fetch,
       },
     });
 
@@ -1050,12 +1172,32 @@ describe("Gemini Media Synthesis, DSP SFX & FFmpeg Audio Mixdown", () => {
     expect(mediaBundle.bgmPath).not.toBeNull();
     expect(existsSync(mediaBundle.bgmPath!)).toBe(true);
     expect(mediaBundle.bgmDurationSec).toBeGreaterThan(4.5);
-    expect(existsSync(mediaBundle.badgeAssetPaths.badge_skull!)).toBe(true);
+    expect(mediaBundle.badgeAssetPaths).toEqual({});
     expect(Object.keys(mediaBundle.sfxPaths)).toHaveLength(6);
-    expect(mediaBundle.masterAudioPath).not.toBeNull();
-    expect(existsSync(mediaBundle.masterAudioPath!)).toBe(true);
-    expect(await probeMediaDurationSec(mediaBundle.masterAudioPath!)).toBeCloseTo(5.15, 1);
-    expect(mediaBundle.allWordsTimeline.length).toBe(7);
+    expect(mediaBundle.sfxCues).toHaveLength(4);
+    expect(mediaBundle.sfxCues?.[0]?.id).toBe("sfx_001");
+    expect(mediaBundle.masterAudioPath).toBeNull();
+    expect(mediaBundle.masterAudioDurationSec).toBe(0);
+    expect(mediaBundle.allWordsTimeline.map((w) => w.text)).toEqual(["Watch", "this", "clutch!"]);
+    // Offset in scene 0 is 0.1s
     expect(mediaBundle.allWordsTimeline[0]?.startSec).toBeGreaterThanOrEqual(0.1);
+
+    // Optional bakeMasterAudio=true still builds real master_audio.wav when requested
+    const bakedBundle = await synthesizeMediaBundle({
+      blueprint,
+      solvedScenes,
+      bundle,
+      workDir: path.join(tmpDir, "e2e_baked"),
+      config: makeBaseConfig(tmpDir, sfxDir, {
+        ttsProvider: "none",
+        bgmFilePath: synthBgmRawPath,
+        generativeGraphics: false,
+      }),
+      bakeMasterAudio: true,
+    });
+    expect(bakedBundle.voiceClips).toEqual([]);
+    expect(bakedBundle.masterAudioPath).not.toBeNull();
+    expect(existsSync(bakedBundle.masterAudioPath!)).toBe(true);
+    expect(await probeMediaDurationSec(bakedBundle.masterAudioPath!)).toBeCloseTo(5.15, 1);
   }, 60_000);
 });

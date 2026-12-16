@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type {
   EditBlueprint,
+  HyperFramesMode,
   MasteringMetrics,
   PostVerifyReport,
   PublishArtifacts,
@@ -30,6 +31,7 @@ export interface AssemblePublishBundleInput {
   runDir: string;
   blueprint: EditBlueprint;
   copy: PublishCopy;
+  hyperframesMode?: HyperFramesMode;
   vertical: FormatPublishBundleInput;
   landscape: FormatPublishBundleInput;
 }
@@ -83,7 +85,7 @@ export function formatPublishMarkdown(params: {
     `- **Director Model:** \`${qaCertificate.directorModel}\``,
     `- **Generated (UTC):** ${qaCertificate.createdAtUtc}`,
     `- **Overall QA Verdict:** ${qaCertificate.overallPassed ? "PASSED" : "REVIEW REQUIRED"}`,
-    `- **OSS-Only HyperFrames Verified:** \`${qaCertificate.ossOnlyVerified}\``,
+    `- **HyperFrames Mode:** \`${qaCertificate.hyperframesMode}\``,
     "",
     "---",
     "",
@@ -133,7 +135,7 @@ export function formatPublishMarkdown(params: {
     `| Duration | ${v.postVerify.durationSec.toFixed(2)}s | ${l.postVerify.durationSec.toFixed(2)}s |`,
     `| HyperFrames Lint Errors | ${v.lint.errorCount} (${v.lint.passed ? "PASS" : "FAIL"}) | ${l.lint.errorCount} (${l.lint.passed ? "PASS" : "FAIL"}) |`,
     `| HyperFrames Check Errors | ${v.check.errorCount} (${v.check.passed ? "PASS" : "FAIL"}) | ${l.check.errorCount} (${l.check.passed ? "PASS" : "FAIL"}) |`,
-    `| Visual Critic (\`gemini-decision-1\`) | ${v.critic.scores.compositeScore.toFixed(1)}/100 (${v.critic.passed ? "PASS" : "FAIL"}) | ${l.critic.scores.compositeScore.toFixed(1)}/100 (${l.critic.passed ? "PASS" : "FAIL"}) |`,
+    `| Visual Critic | ${v.critic.scores.compositeScore.toFixed(1)}/100 (${v.critic.passed ? "PASS" : "FAIL"}) | ${l.critic.scores.compositeScore.toFixed(1)}/100 (${l.critic.passed ? "PASS" : "FAIL"}) |`,
     `| Repair Loop Iterations | ${v.repairHistory.length} | ${l.repairHistory.length} |`,
     `| Mastering Encoder | \`${v.mastering.encoderUsed}\` + \`${v.mastering.audioCodec}\` | \`${l.mastering.encoderUsed}\` + \`${l.mastering.audioCodec}\` |`,
     `| Output Loudness (EBU R128) | ${v.postVerify.measuredIntegratedLufs.toFixed(2)} LUFS (TP ${v.postVerify.measuredTruePeakDbtp.toFixed(2)} dBTP) | ${l.postVerify.measuredIntegratedLufs.toFixed(2)} LUFS (TP ${l.postVerify.measuredTruePeakDbtp.toFixed(2)} dBTP) |`,
@@ -199,12 +201,14 @@ export async function assemblePublishBundle(
 
   const createdAtUtc = new Date().toISOString();
 
+  const hyperframesMode: HyperFramesMode = input.hyperframesMode ?? "local";
+
   const qaCertificate: QaCertificate = {
     schemaVersion: "1.0.0",
     runId: input.runId,
     createdAtUtc,
     directorModel: input.blueprint.directorModel,
-    ossOnlyVerified: true,
+    hyperframesMode,
     overallPassed: verticalPassed && landscapePassed,
     vertical: {
       lint: input.vertical.lint,
@@ -235,6 +239,7 @@ export async function assemblePublishBundle(
     runId: input.runId,
     createdAtUtc,
     directorModel: input.blueprint.directorModel,
+    hyperframesMode,
     title: input.blueprint.title,
     hookOneLiner: input.blueprint.hookOneLiner,
     narrativeGoal: input.blueprint.narrativeGoal,

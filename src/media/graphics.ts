@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
+import type { HyperFramesRunner } from "../hyperframes/index.js";
 import type {
+  DualCompiledProjects,
   EditBlueprint,
   GraphicBadgeRequest,
   PublishCopy,
@@ -9,7 +11,7 @@ import type {
   StudioConfig,
 } from "../types/core.js";
 import { extractClipKeyframePng } from "./music.js";
-import { runFfmpeg, sanitizeFilename } from "./tts.js";
+import { runFfmpeg, sanitizeFilename } from "./voice.js";
 
 export const IMAGE_MODEL = "gemini-nano-banana-3" as const;
 export const IMAGE_API_VERSION = "v1beta" as const;
@@ -45,12 +47,22 @@ export interface GenerateGraphicBadgeInput {
   client?: GraphicsClientLike;
 }
 
+export interface SynthesizeGraphicBadgesInput {
+  badges: GraphicBadgeRequest[];
+  outputDir: string;
+  config: StudioConfig;
+  accentHex?: string;
+  client?: GraphicsClientLike;
+}
+
 export interface GenerateThumbnailsInput {
   blueprint: EditBlueprint;
   solvedScenes: SolvedTimelineScene[];
   copy: PublishCopy;
   outputDir: string;
   config: StudioConfig;
+  compiledProjects?: DualCompiledProjects;
+  runner?: HyperFramesRunner;
   client?: GraphicsClientLike;
 }
 
@@ -176,6 +188,35 @@ export async function generateGraphicBadges(input: {
 }
 
 /**
+ * Config-gated graphic badge synthesizer:
+ * Only calls `gemini-nano-banana-3` when `config.generativeGraphics === true` AND
+ * `config.geminiApiKey` is set. Catches all errors (including HTTP 402/403/quota) gracefully
+ * so runs continue cleanly with HTML/SVG overlays.
+ */
+export async function synthesizeGraphicBadges(
+  input: SynthesizeGraphicBadgesInput,
+): Promise<Record<string, string>> {
+  const { badges, outputDir, config, accentHex, client } = input;
+  if (!config.generativeGraphics) {
+    return {};
+  }
+  if (!config.geminiApiKey?.trim()) {
+    return {};
+  }
+  if (badges.length === 0) {
+    return {};
+  }
+
+  return generateGraphicBadges({
+    badges,
+    outputDir,
+    accentHex,
+    apiKey: config.geminiApiKey,
+    client,
+  });
+}
+
+/**
  * Render a clean FFmpeg frame-poster fallback thumbnail PNG (`1080x1920` for 9:16 or
  * `1920x1080` for 16:9) from a reference keyframe (or solid themed canvas if unavailable).
  */
@@ -231,6 +272,64 @@ export async function renderFallbackThumbnailPoster(input: {
   return outputPngPath;
 }
 
+/**
+ * Capture a real styled hook-frame PNG (`t = 0.6s`) directly from a compiled HyperFrames
+ * composition via `runner.snapshot(...)` and normalize to exact `1080x1920` or `1920x1080` PNG.
+ */
+async function captureHyperFramesThumbnail(input: {
+  projectDir: string;
+  totalDurationSec: number;
+  aspectRatio: "9:16" | "16:9";
+  outputPngPath: string;
+  runner: HyperFramesRunner;
+}): Promise<string | null> {
+  const { projectDir, totalDurationSec, aspectRatio, outputPngPath, runner } = input;
+  const targetW = aspectRatio === "9:16" ? 1080 : 1920;
+  const targetH = aspectRatio === "9:16" ? 1920 : 1080;
+  const hookTimeSec =
+    totalDurationSec > 0.7 ? 0.6 : Math.max(0, Math.min(0.6, totalDurationSec * 0.5));
+
+  const snapDir = path.join(
+    path.dirname(outputPngPath),
+    `_hf_thumb_${aspectRatio === "9:16" ? "9x16" : "16x9"}`,
+  );
+
+  try {
+    const snap = await runner.snapshot(projectDir, {
+      timestampsSec: [hookTimeSec],
+      outputDir: snapDir,
+    });
+    const capturedPath = snap.framePaths[0];
+    if (!capturedPath || !existsSync(capturedPath)) {
+      return null;
+    }
+
+    mkdirSync(path.dirname(outputPngPath), { recursive: true });
+    await runFfmpeg(
+      [
+        "-y",
+        "-i",
+        capturedPath,
+        "-vf",
+        `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`,
+        "-frames:v",
+        "1",
+        outputPngPath,
+      ],
+      30_000,
+    );
+    return existsSync(outputPngPath) ? outputPngPath : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      rmSync(snapDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup failures on Windows
+    }
+  }
+}
+
 function selectTopPeakScene(solvedScenes: SolvedTimelineScene[]): SolvedTimelineScene | null {
   if (solvedScenes.length === 0) return null;
   let best = solvedScenes[0] ?? null;
@@ -246,18 +345,16 @@ function selectTopPeakScene(solvedScenes: SolvedTimelineScene[]): SolvedTimeline
   return best;
 }
 
-async function generateSingleThumbnail(input: {
+async function generateSingleNanoBananaThumbnail(input: {
   aspectRatio: "9:16" | "16:9";
   outputPngPath: string;
   referenceFramePath: string | null;
   headline: string;
   gameTitle: string;
   accentHex: string;
-  groundHex: string;
-  focalCenterXNorm: number;
   client?: GraphicsClientLike;
   apiKey?: string;
-}): Promise<string> {
+}): Promise<string | null> {
   const {
     aspectRatio,
     outputPngPath,
@@ -265,139 +362,161 @@ async function generateSingleThumbnail(input: {
     headline,
     gameTitle,
     accentHex,
-    groundHex,
-    focalCenterXNorm,
     apiKey,
   } = input;
 
-  const hasApiKey = Boolean(
-    apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY,
-  );
+  try {
+    const client: GraphicsClientLike =
+      input.client ?? (createGraphicsClient(apiKey) as unknown as GraphicsClientLike);
 
-  if (input.client || hasApiKey) {
-    try {
-      const client: GraphicsClientLike =
-        input.client ?? (createGraphicsClient(apiKey) as unknown as GraphicsClientLike);
+    const promptText = [
+      `Create a bold, high-CTR ${aspectRatio} gaming showcase thumbnail inspired by this exact gameplay frame from ${gameTitle || "the game"}.`,
+      `Feature punchy cinematic lighting, sharp focal subject separation, and high-contrast ${accentHex} editorial accents.`,
+      headline
+        ? `Render ultra-legible bold impact display typography reading "${headline}" in the safe center-upper area without covering the main action focal point.`
+        : "Keep composition clean and dramatic with zero cluttered HUD noise.",
+      "Crisp 2K broadcast quality, no watermarks, no borders.",
+    ].join(" ");
 
-      const promptText = [
-        `Create a bold, high-CTR ${aspectRatio} gaming showcase thumbnail inspired by this exact gameplay frame from ${gameTitle || "the game"}.`,
-        `Feature punchy cinematic lighting, sharp focal subject separation, and high-contrast ${accentHex} editorial accents.`,
-        headline
-          ? `Render ultra-legible bold impact display typography reading "${headline}" in the safe center-upper area without covering the main action focal point.`
-          : "Keep composition clean and dramatic with zero cluttered HUD noise.",
-        "Crisp 2K broadcast quality, no watermarks, no borders.",
-      ].join(" ");
+    const inputPayload: string | Array<Record<string, unknown>> =
+      referenceFramePath && existsSync(referenceFramePath)
+        ? [
+            {
+              type: "image",
+              mime_type: "image/png",
+              data: readFileSync(referenceFramePath).toString("base64"),
+            },
+            {
+              type: "text",
+              text: promptText,
+            },
+          ]
+        : promptText;
 
-      const inputPayload: string | Array<Record<string, unknown>> =
-        referenceFramePath && existsSync(referenceFramePath)
-          ? [
-              {
-                type: "image",
-                mime_type: "image/png",
-                data: readFileSync(referenceFramePath).toString("base64"),
-              },
-              {
-                type: "text",
-                text: promptText,
-              },
-            ]
-          : promptText;
+    const interaction = await client.interactions.create({
+      model: IMAGE_MODEL,
+      input: inputPayload,
+      response_modalities: ["text", "image"],
+      generation_config: {
+        thinking_level: "medium",
+      },
+      response_format: {
+        type: "image",
+        background: "opaque",
+        mime_type: "image/png",
+        aspect_ratio: aspectRatio,
+        image_size: "2K",
+      },
+    });
 
-      const interaction = await client.interactions.create({
-        model: IMAGE_MODEL,
-        input: inputPayload,
-        response_modalities: ["text", "image"],
-        generation_config: {
-          thinking_level: "medium",
-        },
-        response_format: {
-          type: "image",
-          background: "opaque",
-          mime_type: "image/png",
-          aspect_ratio: aspectRatio,
-          image_size: "2K",
-        },
-      });
-
-      const extracted = extractImageFromInteraction(interaction);
-      if (extracted && extracted.data.length > 0) {
-        mkdirSync(path.dirname(outputPngPath), { recursive: true });
-        writeFileSync(outputPngPath, extracted.data);
-        return outputPngPath;
-      }
-    } catch {
-      // Gracefully fall through to FFmpeg frame-poster fallback
+    const extracted = extractImageFromInteraction(interaction);
+    if (extracted && extracted.data.length > 0) {
+      mkdirSync(path.dirname(outputPngPath), { recursive: true });
+      writeFileSync(outputPngPath, extracted.data);
+      return outputPngPath;
     }
+  } catch {
+    // Gracefully fall through on HTTP 402/403/quota or API errors
   }
 
-  return renderFallbackThumbnailPoster({
-    referenceFramePath,
-    outputPngPath,
-    aspectRatio,
-    focalCenterXNorm,
-    groundHex,
-  });
+  return null;
 }
 
 /**
- * Generate dual-format publish thumbnails (`thumb_9x16.png` and `thumb_16x9.png`) using
- * `gemini-nano-banana-3` seeded with the top clip's peak keyframe PNG, with automatic
- * FFmpeg frame-poster fallback if image generation fails or is offline.
+ * Generate dual-format publish thumbnails (`thumb_9x16.png` and `thumb_16x9.png`):
+ * - When `config.generativeGraphics && config.geminiApiKey`: attempts `gemini-nano-banana-3`
+ *   seeded with the top clip's peak keyframe PNG, falling back cleanly on error.
+ * - When `!config.generativeGraphics` (default) and `compiledProjects` + `runner` are provided:
+ *   captures real `1080x1920` and `1920x1080` hook-frame PNGs (`t = 0.6s`) directly from the
+ *   compiled HyperFrames compositions via `runner.snapshot(...)` (including styled title overlays).
+ * - Always falls back to crisp FFmpeg frame posters if snapshot/generative capture isn't available or fails.
  */
 export async function generateThumbnails(
   input: GenerateThumbnailsInput,
 ): Promise<{ thumb9x16Path: string; thumb16x9Path: string }> {
-  const { blueprint, solvedScenes, copy, outputDir, config, client } = input;
+  const { blueprint, solvedScenes, copy, outputDir, config, compiledProjects, runner, client } =
+    input;
   mkdirSync(outputDir, { recursive: true });
+
+  const out9x16 = path.join(outputDir, "thumb_9x16.png");
+  const out16x9 = path.join(outputDir, "thumb_16x9.png");
 
   const topScene = selectTopPeakScene(solvedScenes);
   let refFramePath: string | null = null;
-  if (topScene && existsSync(topScene.clipPath)) {
-    const peakTs = Math.max(
-      0,
-      Math.min(
-        Math.max(0, topScene.clip.clip_duration_sec - 0.1),
-        topScene.mediaStartSec + topScene.scene.peakOffsetInSceneSec,
-      ),
-    );
-    const extracted = await extractClipKeyframePng(
-      topScene.clipPath,
-      peakTs,
-      path.join(outputDir, "_peak_reference_frame.png"),
-      1920,
-    );
-    refFramePath = extracted;
-  }
+  let refFrameExtracted = false;
+
+  const ensureRefFrame = async (): Promise<string | null> => {
+    if (refFrameExtracted) return refFramePath;
+    refFrameExtracted = true;
+    if (topScene && existsSync(topScene.clipPath)) {
+      const peakTs = Math.max(
+        0,
+        Math.min(
+          Math.max(0, topScene.clip.clip_duration_sec - 0.1),
+          topScene.mediaStartSec + topScene.scene.peakOffsetInSceneSec,
+        ),
+      );
+      refFramePath = await extractClipKeyframePng(
+        topScene.clipPath,
+        peakTs,
+        path.join(outputDir, "_peak_reference_frame.png"),
+        1920,
+      );
+    }
+    return refFramePath;
+  };
 
   const headline = (copy.thumbnailHeadline || blueprint.title || "").trim();
   const gameTitle = topScene?.clip.detected_game_title ?? "";
   const focalCenterXNorm = topScene?.scene.focalCenterXNorm ?? 0.5;
+  const allowGenerative = Boolean(config.generativeGraphics && config.geminiApiKey?.trim());
 
-  const thumb9x16Path = await generateSingleThumbnail({
-    aspectRatio: "9:16",
-    outputPngPath: path.join(outputDir, "thumb_9x16.png"),
-    referenceFramePath: refFramePath,
-    headline,
-    gameTitle,
-    accentHex: blueprint.theme.accentHex,
-    groundHex: blueprint.theme.groundHex,
-    focalCenterXNorm,
-    client,
-    apiKey: config.geminiApiKey,
-  });
+  const resolveForFormat = async (
+    aspectRatio: "9:16" | "16:9",
+    outputPngPath: string,
+  ): Promise<string> => {
+    // 1. Generative Nano Banana 3 (only when explicitly enabled + GEMINI_API_KEY present)
+    if (allowGenerative) {
+      const ref = await ensureRefFrame();
+      const generated = await generateSingleNanoBananaThumbnail({
+        aspectRatio,
+        outputPngPath,
+        referenceFramePath: ref,
+        headline,
+        gameTitle,
+        accentHex: blueprint.theme.accentHex,
+        client,
+        apiKey: config.geminiApiKey,
+      });
+      if (generated) return generated;
+    }
 
-  const thumb16x9Path = await generateSingleThumbnail({
-    aspectRatio: "16:9",
-    outputPngPath: path.join(outputDir, "thumb_16x9.png"),
-    referenceFramePath: refFramePath,
-    headline,
-    gameTitle,
-    accentHex: blueprint.theme.accentHex,
-    groundHex: blueprint.theme.groundHex,
-    focalCenterXNorm,
-    client,
-    apiKey: config.geminiApiKey,
-  });
+    // 2. Real HyperFrames composition hook-frame snapshot (`t = 0.6s`, styled title overlay included)
+    if (compiledProjects && runner) {
+      const proj = aspectRatio === "9:16" ? compiledProjects.vertical : compiledProjects.landscape;
+      const snapped = await captureHyperFramesThumbnail({
+        projectDir: proj.projectDir,
+        totalDurationSec: proj.totalDurationSec,
+        aspectRatio,
+        outputPngPath,
+        runner,
+      });
+      if (snapped) return snapped;
+    }
+
+    // 3. FFmpeg frame-poster fallback
+    const ref = await ensureRefFrame();
+    return renderFallbackThumbnailPoster({
+      referenceFramePath: ref,
+      outputPngPath,
+      aspectRatio,
+      focalCenterXNorm,
+      groundHex: blueprint.theme.groundHex,
+    });
+  };
+
+  const thumb9x16Path = await resolveForFormat("9:16", out9x16);
+  const thumb16x9Path = await resolveForFormat("16:9", out16x9);
 
   return { thumb9x16Path, thumb16x9Path };
 }

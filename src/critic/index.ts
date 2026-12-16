@@ -7,6 +7,7 @@ export {
   buildCriticRubricQuestions,
   createDecisionClient,
   evaluateSnapshotsWithDecision1,
+  isDecisionFallbackEligibleError,
   type CriticCriterionKey,
   type DecisionClientLike,
   type EvaluateSnapshotsInput,

@@ -2,20 +2,43 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import {
-  extractAudioFromInteraction,
-  probeMediaDurationSec,
-  runFfmpeg,
-  type TtsClientLike,
-  type TtsInteractionResponseLike,
-} from "./tts.js";
+  createHyperFramesRunner,
+  extractJsonPayload,
+  type HyperFramesRunner,
+} from "../hyperframes/index.js";
+import type { StudioConfig } from "../types/core.js";
+import { probeMediaDurationSec, runFfmpeg } from "./voice.js";
 
 export const MUSIC_MODEL = "lyria-3.5" as const;
 export const MUSIC_API_VERSION = "v1beta" as const;
 export const MUSIC_TIMEOUT_MS = 180_000;
 export const MAX_MUSIC_KEYFRAMES = 4;
 
-export type MusicClientLike = TtsClientLike;
-export type MusicInteractionResponseLike = TtsInteractionResponseLike;
+export interface InteractionAudioPart {
+  type?: string;
+  data?: string;
+  mime_type?: string;
+}
+
+export interface InteractionStepLike {
+  type?: string;
+  content?: Array<InteractionAudioPart & Record<string, unknown>>;
+}
+
+export interface MusicInteractionResponseLike {
+  id?: string;
+  output_audio?: {
+    data?: string;
+    mime_type?: string;
+  } | null;
+  steps?: InteractionStepLike[];
+}
+
+export interface MusicClientLike {
+  interactions: {
+    create(params: Record<string, unknown>): Promise<MusicInteractionResponseLike>;
+  };
+}
 
 export interface GenerateBgmTrackInput {
   prompt: string;
@@ -36,6 +59,26 @@ export interface GeneratedBgmTrack {
   leadingSilenceTrimmedSec: number;
 }
 
+export interface SynthesizeBgmTrackInput {
+  prompt: string;
+  targetDurationSec: number;
+  targetBpm?: number;
+  instrumentalOnly?: boolean;
+  keyframePaths?: string[];
+  outputDir: string;
+  workDir?: string;
+  config: StudioConfig;
+  client?: MusicClientLike;
+  runner?: HyperFramesRunner;
+}
+
+export interface SynthesizedBgmTrackResult {
+  bgmPath: string;
+  durationSec: number;
+  source: "local_file" | "heygen_catalog" | "lyria";
+  leadingSilenceTrimmedSec: number;
+}
+
 export function createMusicClient(apiKey?: string): GoogleGenAI {
   const resolvedKey = apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
   return new GoogleGenAI({
@@ -45,6 +88,42 @@ export function createMusicClient(apiKey?: string): GoogleGenAI {
       timeout: MUSIC_TIMEOUT_MS,
     },
   });
+}
+
+/**
+ * Extract audio payload from an Interactions API response.
+ * Prefers `interaction.output_audio?.data`, falling back to scanning `interaction.steps`
+ * for the last `model_output` step containing an `audio` content block.
+ */
+export function extractAudioFromInteraction(
+  interaction: MusicInteractionResponseLike | null | undefined,
+): { data: Buffer; mimeType: string } | null {
+  if (!interaction) return null;
+
+  if (interaction.output_audio?.data) {
+    return {
+      data: Buffer.from(interaction.output_audio.data, "base64"),
+      mimeType: interaction.output_audio.mime_type ?? "audio/wav",
+    };
+  }
+
+  const steps = interaction.steps ?? [];
+  for (let s = steps.length - 1; s >= 0; s--) {
+    const step = steps[s];
+    if (!step || step.type !== "model_output") continue;
+    const content = step.content ?? [];
+    for (let c = content.length - 1; c >= 0; c--) {
+      const part = content[c];
+      if (part && part.type === "audio" && typeof part.data === "string" && part.data.length > 0) {
+        return {
+          data: Buffer.from(part.data, "base64"),
+          mimeType: typeof part.mime_type === "string" ? part.mime_type : "audio/wav",
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 /** Extract a single keyframe PNG from a video clip at `timestampSec` using FFmpeg. */
@@ -298,4 +377,149 @@ export async function generateBgmTrack(
     detectedMimeType: format.normalizedMime,
     leadingSilenceTrimmedSec: prepared.leadingSilenceTrimmedSec,
   };
+}
+
+function resolveCandidateFilePath(rawCandidate: unknown, baseDir: string): string | null {
+  if (typeof rawCandidate !== "string") return null;
+  const trimmed = rawCandidate.trim();
+  if (!trimmed) return null;
+  const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
+  return existsSync(resolved) ? resolved : null;
+}
+
+function extractResolvedBgmPath(stdout: string, baseDir: string): string | null {
+  const payload = extractJsonPayload<{
+    path?: string;
+    file?: string;
+    audioPath?: string;
+    localPath?: string;
+    outputPath?: string;
+    asset?: { path?: string; localPath?: string };
+    result?: { path?: string; localPath?: string };
+  }>(stdout);
+
+  if (payload) {
+    const candidates = [
+      payload.path,
+      payload.file,
+      payload.audioPath,
+      payload.localPath,
+      payload.outputPath,
+      payload.asset?.path,
+      payload.asset?.localPath,
+      payload.result?.path,
+      payload.result?.localPath,
+    ];
+    for (const c of candidates) {
+      const found = resolveCandidateFilePath(c, baseDir);
+      if (found) return found;
+    }
+  }
+
+  for (const line of stdout.split(/\r?\n/)) {
+    const found = resolveCandidateFilePath(line, baseDir);
+    if (found) return found;
+  }
+
+  return null;
+}
+
+/**
+ * Synthesize or resolve an optional BGM bed with strict fallback priority:
+ * 1. Local `config.bgmFilePath` (if configured and exists on disk) -> trimmed/faded 48kHz stereo WAV
+ * 2. HeyGen HyperFrames catalog (`hyperframes media-use resolve --type bgm`) when `hyperframesMode === "heygen"`
+ * 3. Optional `lyria-3.5` when `config.geminiApiKey` (or injected `client`) is present, gracefully returning `null` on HTTP 402/403/quota or API failure.
+ */
+export async function synthesizeBgmTrack(
+  input: SynthesizeBgmTrackInput,
+): Promise<SynthesizedBgmTrackResult | null> {
+  const {
+    prompt,
+    targetDurationSec,
+    targetBpm,
+    instrumentalOnly = true,
+    keyframePaths = [],
+    outputDir,
+    workDir,
+    config,
+    client,
+    runner,
+  } = input;
+
+  mkdirSync(outputDir, { recursive: true });
+  const bedPath = path.join(outputDir, "bgm_bed.wav");
+
+  // 1. User-supplied local BGM track
+  if (config.bgmFilePath && existsSync(config.bgmFilePath)) {
+    const prepared = await prepareBgmBedWav({
+      rawAudioPath: config.bgmFilePath,
+      outputWavPath: bedPath,
+      targetDurationSec,
+      fadeOutSec: 1.5,
+    });
+    return {
+      bgmPath: prepared.bgmPath,
+      durationSec: prepared.durationSec,
+      source: "local_file",
+      leadingSilenceTrimmedSec: prepared.leadingSilenceTrimmedSec,
+    };
+  }
+
+  // 2. HeyGen mode: optional HyperFrames media-use BGM catalog resolver
+  if (config.hyperframesMode === "heygen" && prompt.trim()) {
+    try {
+      const hfRunner = runner ?? createHyperFramesRunner(config);
+      const projectDir = workDir ?? outputDir;
+      const res = await hfRunner.runRaw(
+        "media-use",
+        ["resolve", "--type", "bgm", "--intent", prompt.trim(), "--project", projectDir],
+        { timeoutMs: 90_000 },
+      );
+      if (res.exitCode === 0) {
+        const resolvedAudio = extractResolvedBgmPath(res.stdout, projectDir);
+        if (resolvedAudio) {
+          const prepared = await prepareBgmBedWav({
+            rawAudioPath: resolvedAudio,
+            outputWavPath: bedPath,
+            targetDurationSec,
+            fadeOutSec: 1.5,
+          });
+          return {
+            bgmPath: prepared.bgmPath,
+            durationSec: prepared.durationSec,
+            source: "heygen_catalog",
+            leadingSilenceTrimmedSec: prepared.leadingSilenceTrimmedSec,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal: fall through cleanly
+    }
+  }
+
+  // 3. Optional Lyria 3.5 (gracefully catch HTTP 402/403/quota or network errors)
+  if ((client || config.geminiApiKey?.trim()) && prompt.trim()) {
+    try {
+      const generated = await generateBgmTrack({
+        prompt,
+        targetDurationSec,
+        targetBpm,
+        instrumentalOnly,
+        keyframePaths,
+        outputDir,
+        apiKey: config.geminiApiKey,
+        client,
+      });
+      return {
+        bgmPath: generated.bgmPath,
+        durationSec: generated.durationSec,
+        source: "lyria",
+        leadingSilenceTrimmedSec: generated.leadingSilenceTrimmedSec,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }

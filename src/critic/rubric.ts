@@ -10,6 +10,7 @@ import type {
   EditBlueprint,
   SnapshotCaptureResult,
   StudioConfig,
+  StudioDirector,
 } from "../types/core.js";
 
 export const DECISION_CRITIC_MODEL = "gemini-decision-1";
@@ -52,6 +53,21 @@ export interface EvaluateSnapshotsInput {
   snapshot: SnapshotCaptureResult;
   config: StudioConfig;
   decisionClient?: DecisionClientLike;
+  director?: StudioDirector;
+}
+
+export function isDecisionFallbackEligibleError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    const status = Number(rec.status ?? rec.statusCode ?? rec.code);
+    if (status === 402 || status === 403 || status === 429) {
+      return true;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b(?:402|403|429)\b|billing|quota|payment|forbidden|permission[_ ]denied|resource[_ ]exhausted|not\s+enabled|not\s+authorized/i.test(
+    msg,
+  );
 }
 
 export function buildCriticRubricQuestions(
@@ -275,33 +291,56 @@ export function createDecisionClient(apiKey: string): DecisionClientLike {
 /**
  * Evaluates rendered HyperFrames snapshots using `gemini-decision-1` on `v1beta`.
  *
+ * When `GEMINI_API_KEY` is unset (e.g., OpenAI/Anthropic-only runs) or `gemini-decision-1` fails
+ * with a `402`/`403`/billing/quota error, seamlessly falls back to `director.evaluateSnapshots`.
  * Maps 6 calibrated 5-level `score` rubric questions to 0..100 scores and enforces
  * both the composite pass threshold (default 82) and per-criterion minimum floor (default 75).
  */
 export async function evaluateSnapshotsWithDecision1(
   input: EvaluateSnapshotsInput,
 ): Promise<CriticEvaluation> {
-  const { format, snapshot, config } = input;
+  const { format, project, blueprint, snapshot, config, director } = input;
+
+  if (!input.decisionClient && !config.geminiApiKey) {
+    if (director?.evaluateSnapshots) {
+      return director.evaluateSnapshots({
+        format,
+        project,
+        blueprint,
+        snapshot,
+        config,
+      });
+    }
+    throw new Error(
+      "GEMINI_API_KEY is required to run the gemini-decision-1 Visual Critic (or pass a director supporting evaluateSnapshots).",
+    );
+  }
 
   const client: DecisionClientLike =
-    input.decisionClient ??
-    (() => {
-      if (!config.geminiApiKey) {
-        throw new Error(
-          "GEMINI_API_KEY is required to run the gemini-decision-1 Visual Critic.",
-        );
-      }
-      return createDecisionClient(config.geminiApiKey);
-    })();
+    input.decisionClient ?? createDecisionClient(config.geminiApiKey!);
 
   const multimodalInput = await buildMultimodalDecisionInput(input);
   const questions = buildCriticRubricQuestions(format);
 
-  const response = await client.decisions.create({
-    model: DECISION_CRITIC_MODEL,
-    input: multimodalInput,
-    questions,
-  });
+  let response: Decisions.CreateDecisionResponse;
+  try {
+    response = await client.decisions.create({
+      model: DECISION_CRITIC_MODEL,
+      input: multimodalInput,
+      questions,
+    });
+  } catch (err) {
+    if (isDecisionFallbackEligibleError(err) && director?.evaluateSnapshots) {
+      return director.evaluateSnapshots({
+        format,
+        project,
+        blueprint,
+        snapshot,
+        config,
+      });
+    }
+    throw err;
+  }
 
   const answers = response.answers ?? {};
   const perKeyResults: Record<

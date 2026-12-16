@@ -5,9 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadValidatedManifestBundle } from "../src/aivis/bridge.js";
 import { loadStudioConfig } from "../src/config.js";
 import {
+  evaluateSnapshotsWithDecision1,
+  type DecisionClientLike,
+} from "../src/critic/index.js";
+import {
   ASTRA_API_MODEL,
   CARBON_API_MODEL,
+  CRITIC_EVALUATION_JSON_SCHEMA,
   FABLE_API_MODEL,
+  AstraStudioDirector,
+  CarbonStudioDirector,
   FableStudioDirector,
   createStudioDirector,
   prepareClipMediaPreps,
@@ -16,11 +23,13 @@ import {
   type FableClientLike,
 } from "../src/directors/index.js";
 import type {
+  CompiledProjectInfo,
   CriticEvaluation,
   DirectorPlanInput,
   EditBlueprint,
   HyperFramesCheckResult,
   HyperFramesLintResult,
+  SnapshotCaptureResult,
   Stage1Manifest,
 } from "../src/types/core.js";
 
@@ -754,6 +763,310 @@ describe("FableStudioDirector (claude-fable-5-2)", () => {
     } catch (err) {
       expect(String(err)).not.toContain(leakedSecret);
     }
+  });
+});
+
+describe("Self-sufficient Visual Critic (evaluateSnapshots) across all 3 Directors & Decision1 fallback", () => {
+  function makeCriticFixture(input: DirectorPlanInput, snapshotPath: string): {
+    blueprint: EditBlueprint;
+    project: CompiledProjectInfo;
+    snapshot: SnapshotCaptureResult;
+  } {
+    const bp = createSampleRawBlueprintJson() as unknown as EditBlueprint;
+    bp.scenes[0]!.durationSec = 6.0;
+    bp.scenes[0]!.peakOffsetInSceneSec = 2.5;
+    bp.scenes[0]!.verticalMode = "focal_crop";
+    bp.scenes[1]!.transitionOut = { shader: "none", durationSec: 0, sfx: "none" };
+
+    const project: CompiledProjectInfo = {
+      format: "9x16",
+      projectDir: path.join(input.workDir, "projects", "9x16"),
+      indexHtmlPath: path.join(input.workDir, "projects", "9x16", "index.html"),
+      hyperframesJsonPath: path.join(input.workDir, "projects", "9x16", "hyperframes.json"),
+      width: 1080,
+      height: 1920,
+      fps: 60,
+      totalDurationSec: 14.0,
+      solvedScenes: [
+        {
+          sceneIndex: 0,
+          scene: bp.scenes[0]!,
+          clip: input.manifest.clips[0]!,
+          clipPath: input.resolvedClipPaths.clip_001!,
+          timelineStartSec: 0,
+          timelineEndSec: 6.0,
+          mediaStartSec: 0.5,
+          elementDurationSec: 6.0,
+          masterPeakSec: 2.5,
+          transitionOut: null,
+        },
+      ],
+      captionPages: [],
+    };
+
+    const snapshot: SnapshotCaptureResult = {
+      timestampsSec: [0.5, 2.5, 5.5],
+      framePaths: [snapshotPath],
+      contactSheetPath: snapshotPath,
+    };
+
+    return { blueprint: bp, project, snapshot };
+  }
+
+  it("CarbonStudioDirector.evaluateSnapshots scores snapshots via interactions.create without mutating repair chain", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const { blueprint, project, snapshot } = makeCriticFixture(input, snapshotPath);
+    const calls: Array<Record<string, unknown>> = [];
+
+    const mockClient: CarbonClientLike = {
+      interactions: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          calls.push(params);
+          return {
+            id: "int_eval_1",
+            outputs: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  hookVisualImpact: 90,
+                  typographyLegibilityAndContrast: 86,
+                  safeZoneCompliance: 88,
+                  focalFramingAccuracy: 84,
+                  visualAestheticCohesion: 85,
+                  artifactAndClippingFree: 92,
+                  meanConfidence: 0.91,
+                  notes: ["Frame 0 opens on bright aerial movement.", "Captions sit inside safe band."],
+                }),
+              },
+            ],
+          };
+        }),
+      },
+      files: {
+        upload: vi.fn(),
+        get: vi.fn(),
+        delete: vi.fn(),
+      },
+    };
+
+    const config = loadStudioConfig({
+      directorModel: "gemini-4-carbon",
+      criticPassCompositeThreshold: 82,
+      criticMinCriterionThreshold: 75,
+    });
+    const director = new CarbonStudioDirector({ client: mockClient });
+    const evalRes = await director.evaluateSnapshots({
+      format: "9x16",
+      project,
+      blueprint,
+      snapshot,
+      config,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.model).toBe(CARBON_API_MODEL);
+    expect((calls[0]?.response_format as Record<string, unknown>)?.schema).toEqual(
+      CRITIC_EVALUATION_JSON_SCHEMA,
+    );
+    const inputBlocks = calls[0]?.input as Array<Record<string, unknown>>;
+    expect(inputBlocks.some((b) => b.type === "image" && b.mime_type === "image/png")).toBe(true);
+    // Weighted composite = 90*0.2 + 86*0.2 + 88*0.18 + 84*0.16 + 85*0.13 + 92*0.13 = 87.5
+    expect(evalRes.scores.compositeScore).toBe(87.5);
+    expect(evalRes.passed).toBe(true);
+    expect(evalRes.failingCriteria).toEqual([]);
+  });
+
+  it("AstraStudioDirector.evaluateSnapshots scores snapshots via responses.create with input_image data URLs and flags floor failures", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const { blueprint, project, snapshot } = makeCriticFixture(input, snapshotPath);
+    const calls: Array<Record<string, unknown>> = [];
+
+    const mockClient: AstraClientLike = {
+      responses: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          calls.push(params);
+          return {
+            id: "resp_eval_1",
+            output_text: JSON.stringify({
+              hookVisualImpact: 92,
+              typographyLegibilityAndContrast: 88,
+              safeZoneCompliance: 68, // below 75 floor -> failingCriteria
+              focalFramingAccuracy: 86,
+              visualAestheticCohesion: 85,
+              artifactAndClippingFree: 91,
+              meanConfidence: 0.87,
+              notes: ["Caption overlaps bottom engagement rail at 2.5s."],
+            }),
+          };
+        }),
+      },
+      files: {
+        create: vi.fn(),
+        delete: vi.fn(),
+      },
+    };
+
+    const config = loadStudioConfig({
+      directorModel: "astra-6.3",
+      criticPassCompositeThreshold: 82,
+      criticMinCriterionThreshold: 75,
+    });
+    const director = new AstraStudioDirector({ client: mockClient });
+    const evalRes = await director.evaluateSnapshots({
+      format: "9x16",
+      project,
+      blueprint,
+      snapshot,
+      config,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.model).toBe(ASTRA_API_MODEL);
+    const userMsg = (calls[0]?.input as Array<{ content: Array<Record<string, unknown>> }>)[0]!;
+    expect(
+      userMsg.content.some(
+        (b) =>
+          b.type === "input_image" &&
+          typeof b.image_url === "string" &&
+          b.image_url.startsWith("data:image/png;base64,"),
+      ),
+    ).toBe(true);
+    expect(evalRes.scores.compositeScore).toBeGreaterThanOrEqual(82);
+    expect(evalRes.passed).toBe(false);
+    expect(evalRes.failingCriteria).toEqual(["safe_zone_compliance"]);
+  });
+
+  it("FableStudioDirector.evaluateSnapshots runs stateless single-turn without mutating thinking history", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const { blueprint, project, snapshot } = makeCriticFixture(input, snapshotPath);
+    const calls: Array<Record<string, unknown>> = [];
+
+    const mockClient: FableClientLike = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          calls.push(JSON.parse(JSON.stringify(params)));
+          return {
+            id: "msg_eval_1",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  hookVisualImpact: 88,
+                  typographyLegibilityAndContrast: 84,
+                  safeZoneCompliance: 90,
+                  focalFramingAccuracy: 85,
+                  visualAestheticCohesion: 86,
+                  artifactAndClippingFree: 92,
+                  meanConfidence: 0.89,
+                  notes: ["Balanced framing and clean typography."],
+                }),
+              },
+            ],
+          };
+        }),
+      },
+    };
+
+    const config = loadStudioConfig({
+      directorModel: "fable-5.2",
+      criticPassCompositeThreshold: 82,
+      criticMinCriterionThreshold: 75,
+    });
+    const director = new FableStudioDirector({ client: mockClient });
+    expect(director.getConversationHistory()).toHaveLength(0);
+
+    const evalRes = await director.evaluateSnapshots({
+      format: "9x16",
+      project,
+      blueprint,
+      snapshot,
+      config,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.model).toBe(FABLE_API_MODEL);
+    expect(calls[0]?.temperature).toBeUndefined();
+    expect(calls[0]?.top_p).toBeUndefined();
+    expect(calls[0]?.top_k).toBeUndefined();
+    const msgs = calls[0]?.messages as Array<{ content: Array<Record<string, unknown>> }>;
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]?.content.some((b) => b.type === "image")).toBe(true);
+    // Stateless: conversation history stays untouched!
+    expect(director.getConversationHistory()).toHaveLength(0);
+    expect(evalRes.passed).toBe(true);
+    expect(evalRes.scores.compositeScore).toBe(87.3);
+  });
+
+  it("evaluateSnapshotsWithDecision1 falls back to director.evaluateSnapshots when geminiApiKey is unset or Decision1 returns 402/403", async () => {
+    const { input, snapshotPath } = createFixturePlanInput();
+    const { blueprint, project, snapshot } = makeCriticFixture(input, snapshotPath);
+
+    const fableClient: FableClientLike = {
+      messages: {
+        create: vi.fn(async () => ({
+          id: "msg_fallback",
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                hookVisualImpact: 90,
+                typographyLegibilityAndContrast: 88,
+                safeZoneCompliance: 89,
+                focalFramingAccuracy: 87,
+                visualAestheticCohesion: 86,
+                artifactAndClippingFree: 91,
+                meanConfidence: 0.9,
+                notes: ["Fallback director visual critic passed."],
+              }),
+            },
+          ],
+        })),
+      },
+    };
+    const director = new FableStudioDirector({ client: fableClient });
+
+    // Case 1: GEMINI_API_KEY unset -> routes straight to director.evaluateSnapshots
+    const configNoGemini = loadStudioConfig({
+      directorModel: "fable-5.2",
+      geminiApiKey: "",
+    });
+    const evalNoKey = await evaluateSnapshotsWithDecision1({
+      format: "9x16",
+      project,
+      blueprint,
+      snapshot,
+      config: configNoGemini,
+      director,
+    });
+    expect(evalNoKey.passed).toBe(true);
+    expect(fableClient.messages.create).toHaveBeenCalledTimes(1);
+
+    // Case 2: gemini-decision-1 fails with 403 / billing error -> falls back to director.evaluateSnapshots
+    const failingDecisionClient: DecisionClientLike = {
+      decisions: {
+        create: vi.fn(async () => {
+          const err = new Error("HTTP 403 Forbidden: billing quota not enabled for gemini-decision-1");
+          (err as unknown as Record<string, unknown>).status = 403;
+          throw err;
+        }),
+      },
+    };
+    const configWithGemini = loadStudioConfig({
+      directorModel: "fable-5.2",
+      geminiApiKey: "AIzaSyDummyKey12345678901234567890",
+    });
+    const evalFallback = await evaluateSnapshotsWithDecision1({
+      format: "9x16",
+      project,
+      blueprint,
+      snapshot,
+      config: configWithGemini,
+      decisionClient: failingDecisionClient,
+      director,
+    });
+    expect(failingDecisionClient.decisions.create).toHaveBeenCalledTimes(1);
+    expect(fableClient.messages.create).toHaveBeenCalledTimes(2);
+    expect(evalFallback.passed).toBe(true);
   });
 });
 

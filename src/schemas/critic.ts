@@ -117,12 +117,14 @@ const FormatQaBundleSchema = z.object({
   postVerify: PostVerifyReportSchema,
 });
 
+export const HyperFramesModeSchema = z.enum(["local", "heygen"]);
+
 export const QaCertificateSchema: z.ZodType<QaCertificate> = z.object({
   schemaVersion: z.literal("1.0.0"),
   runId: z.string().min(1),
   createdAtUtc: z.string().min(1),
   directorModel: DirectorModelIdSchema,
-  ossOnlyVerified: z.literal(true),
+  hyperframesMode: HyperFramesModeSchema,
   overallPassed: z.boolean(),
   vertical: FormatQaBundleSchema,
   landscape: FormatQaBundleSchema,

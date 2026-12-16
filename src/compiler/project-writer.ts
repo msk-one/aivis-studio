@@ -17,10 +17,12 @@ import type {
   DualCompiledProjects,
   EditBlueprint,
   ResolvedStage1Bundle,
+  ScheduledSfxCue,
   StudioConfig,
   SynthesizedMediaBundle,
   WordTimestamp,
 } from "../types/core.js";
+import { writeProjectCreditLimit } from "../hyperframes/index.js";
 import {
   computeVerticalFrameLayout,
   createTikTokStyleCaptions,
@@ -29,7 +31,10 @@ import {
 } from "../remotion-bridge/index.js";
 import {
   buildCompositionDocument,
+  type CompiledBgmTrackRef,
   type CompiledMediaAssetRefs,
+  type CompiledSfxTrackRef,
+  type CompiledVoiceTrackRef,
   type FormatVisualTweaks,
 } from "./dom-builder.js";
 
@@ -46,9 +51,116 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function round3(sec: number): number {
+  return Math.round(sec * 1000) / 1000;
+}
+
 function sanitizeFileSegment(raw: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
   return cleaned || "asset";
+}
+
+function allocateDiscreteSfxTracks(
+  cues: ReadonlyArray<ScheduledSfxCue>,
+  totalDurationSec: number,
+  sfxDir: string,
+): { sfxTracks: CompiledSfxTrackRef[]; maxSfxLane: number } {
+  const validCues: Array<{
+    cue: ScheduledSfxCue;
+    startSec: number;
+    durationSec: number;
+    relAssetName: string;
+  }> = [];
+
+  const linkedBySrcPath = new Map<string, string>();
+  const usedRelNames = new Set<string>();
+  let sfxDirCreated = false;
+
+  for (const cue of cues) {
+    if (!cue.audioPath || !existsSync(cue.audioPath)) continue;
+    const startSec = round3(Math.max(0, cue.startSec));
+    const remaining = totalDurationSec - startSec;
+    const durationSec = round3(Math.min(cue.durationSec, remaining));
+    if (durationSec < 0.05) continue;
+
+    const absSrc = resolve(cue.audioPath);
+    let relAssetName = linkedBySrcPath.get(absSrc);
+    if (!relAssetName) {
+      if (!sfxDirCreated) {
+        mkdirSync(sfxDir, { recursive: true });
+        sfxDirCreated = true;
+      }
+      const rawName = cue.relAssetName ? basename(cue.relAssetName) : basename(cue.audioPath);
+      const ext = extname(rawName) || extname(cue.audioPath) || ".wav";
+      const stem = sanitizeFileSegment(basename(rawName, extname(rawName)));
+      let candidate = `${stem}${ext}`;
+      let suffix = 1;
+      while (usedRelNames.has(candidate)) {
+        candidate = `${stem}_${suffix++}${ext}`;
+      }
+      usedRelNames.add(candidate);
+      linkOrCopyFile(absSrc, join(sfxDir, candidate));
+      relAssetName = candidate;
+      linkedBySrcPath.set(absSrc, relAssetName);
+    }
+
+    validCues.push({ cue, startSec, durationSec, relAssetName });
+  }
+
+  // Sort chronologically for deterministic greedy lane packing.
+  validCues.sort((a, b) => a.startSec - b.startSec || a.cue.id.localeCompare(b.cue.id));
+
+  // Greedy non-overlapping lane allocator starting at Lane 5.
+  const laneIntervals = new Map<number, Array<{ start: number; end: number }>>();
+  const seenFingerprints = new Set<string>();
+  const usedIds = new Set<string>();
+  const sfxTracks: CompiledSfxTrackRef[] = [];
+  let maxSfxLane = 4;
+
+  for (const entry of validCues) {
+    const src = `assets/sfx/${entry.relAssetName}`;
+    const fingerprint = `${src}|${entry.startSec}|${entry.durationSec}`;
+    if (seenFingerprints.has(fingerprint)) continue;
+    seenFingerprints.add(fingerprint);
+
+    const endSec = round3(entry.startSec + entry.durationSec);
+    let assignedLane = 5;
+    while (true) {
+      const placed = laneIntervals.get(assignedLane) ?? [];
+      const overlaps = placed.some(
+        (iv) => iv.end > entry.startSec + 1e-6 && iv.start < endSec - 1e-6,
+      );
+      if (!overlaps) {
+        placed.push({ start: entry.startSec, end: endSec });
+        laneIntervals.set(assignedLane, placed);
+        break;
+      }
+      assignedLane += 1;
+    }
+
+    if (assignedLane > maxSfxLane) {
+      maxSfxLane = assignedLane;
+    }
+
+    const baseId = sanitizeFileSegment(entry.cue.id || `sfx_${sfxTracks.length}`);
+    let uniqueId = baseId;
+    let idCounter = 1;
+    while (usedIds.has(uniqueId)) {
+      uniqueId = `${baseId}_${idCounter++}`;
+    }
+    usedIds.add(uniqueId);
+
+    sfxTracks.push({
+      id: uniqueId,
+      src,
+      startSec: entry.startSec,
+      durationSec: entry.durationSec,
+      volume: round3(clamp(entry.cue.volume, 0, 1)),
+      trackIndex: assignedLane,
+    });
+  }
+
+  return { sfxTracks, maxSfxLane };
 }
 
 /**
@@ -278,19 +390,104 @@ function stageSingleFormatProject(opts: {
     }
   }
 
-  // 3. Hardlink/copy audio mix (master_audio.wav or fallback BGM).
+  // 3. Stage audio tracks:
+  //    Backward compatibility: use legacy monolithic `master_audio.wav` ONLY when explicitly
+  //    provided AND there are no discrete `sfxCues` and no discrete `voiceClips`.
+  //    Otherwise emit discrete Studio-native audio lanes (Lane 4 voice, Lane 5+ SFX, max+1 BGM).
+  const hasDiscreteVoice = media.voiceClips.length > 0;
+  const hasDiscreteSfx = Boolean(media.sfxCues && media.sfxCues.length > 0);
+  const hasMasterAudioFile = Boolean(media.masterAudioPath && existsSync(media.masterAudioPath));
+  const useLegacyMasterAudio = hasMasterAudioFile && !hasDiscreteSfx && !hasDiscreteVoice;
+
   let masterAudioSrc: string | null = null;
   let fallbackBgmSrc: string | null = null;
-  if (media.masterAudioPath && existsSync(media.masterAudioPath)) {
+  const voiceTracks: CompiledVoiceTrackRef[] = [];
+  let sfxTracks: CompiledSfxTrackRef[] = [];
+  let bgmTrack: CompiledBgmTrackRef | null = null;
+
+  if (useLegacyMasterAudio && media.masterAudioPath) {
     const ext = extname(media.masterAudioPath) || ".wav";
     const fileName = `master_audio${ext}`;
     linkOrCopyFile(media.masterAudioPath, join(projectDir, "assets", fileName));
     masterAudioSrc = `assets/${fileName}`;
-  } else if (media.bgmPath && existsSync(media.bgmPath)) {
-    const ext = extname(media.bgmPath) || ".wav";
-    const fileName = `bgm${ext}`;
-    linkOrCopyFile(media.bgmPath, join(projectDir, "assets", fileName));
-    fallbackBgmSrc = `assets/${fileName}`;
+  } else {
+    // Lane 4: Discrete Voiceover Clips -> assets/voice/<filename>
+    if (media.voiceClips.length > 0) {
+      const voiceDir = join(projectDir, "assets", "voice");
+      let voiceDirCreated = false;
+      const usedVoiceNames = new Set<string>();
+
+      for (let idx = 0; idx < media.voiceClips.length; idx++) {
+        const vc = media.voiceClips[idx]!;
+        if (!vc.audioPath || !existsSync(vc.audioPath)) continue;
+
+        const solved = timeline.scenes[vc.sceneIndex];
+        const absStart = round3(
+          Math.max(0, (solved ? solved.timelineStartSec : 0) + Math.max(0, vc.offsetInSceneSec)),
+        );
+        const dur = round3(Math.min(vc.durationSec, timeline.totalDurationSec - absStart));
+        if (dur < 0.05) continue;
+
+        if (!voiceDirCreated) {
+          mkdirSync(voiceDir, { recursive: true });
+          voiceDirCreated = true;
+        }
+        const ext = extname(vc.audioPath) || ".wav";
+        const stem = sanitizeFileSegment(basename(vc.audioPath, ext));
+        let fileName = `${stem}${ext}`;
+        let suffix = 1;
+        while (usedVoiceNames.has(fileName)) {
+          fileName = `${stem}_${suffix++}${ext}`;
+        }
+        usedVoiceNames.add(fileName);
+        linkOrCopyFile(vc.audioPath, join(voiceDir, fileName));
+
+        voiceTracks.push({
+          id: `vo-${idx}`,
+          src: `assets/voice/${fileName}`,
+          startSec: absStart,
+          durationSec: dur,
+          volume: 1,
+        });
+      }
+    }
+
+    // Lane 5+: Discrete SFX Clips -> assets/sfx/<filename> (greedy non-overlapping allocator)
+    let maxSfxLane = 4;
+    if (media.sfxCues && media.sfxCues.length > 0) {
+      const allocated = allocateDiscreteSfxTracks(
+        media.sfxCues,
+        timeline.totalDurationSec,
+        join(projectDir, "assets", "sfx"),
+      );
+      sfxTracks = allocated.sfxTracks;
+      maxSfxLane = allocated.maxSfxLane;
+    }
+
+    // Music Lane (maxSfxLane + 1): Optional BGM Bed -> assets/music/<filename>
+    if (media.bgmPath && existsSync(media.bgmPath)) {
+      const musicDir = join(projectDir, "assets", "music");
+      mkdirSync(musicDir, { recursive: true });
+      const ext = extname(media.bgmPath) || ".wav";
+      const stem = sanitizeFileSegment(basename(media.bgmPath, ext));
+      const fileName = `${stem}${ext}`;
+      linkOrCopyFile(media.bgmPath, join(musicDir, fileName));
+
+      const rawBgmDur =
+        media.bgmDurationSec > 0 ? media.bgmDurationSec : timeline.totalDurationSec;
+      const bgmDur = round3(Math.min(rawBgmDur, timeline.totalDurationSec));
+      if (bgmDur >= 0.05) {
+        const bgmBaseVolume = clamp(blueprint.bgmBaseVolume ?? 0.22, 0.02, 1);
+        bgmTrack = {
+          id: "bgm-bed",
+          src: `assets/music/${fileName}`,
+          startSec: 0,
+          durationSec: bgmDur,
+          baseVolume: bgmBaseVolume,
+          trackIndex: Math.max(4, maxSfxLane) + 1,
+        };
+      }
+    }
   }
 
   // 4. Hardlink/copy graphic badges.
@@ -307,8 +504,12 @@ function stageSingleFormatProject(opts: {
     primaryClipSrcByScene,
     facecamAliasSrcByScene,
     backdropAliasSrcByScene,
+    useLegacyMasterAudio,
     masterAudioSrc,
     fallbackBgmSrc,
+    voiceTracks,
+    sfxTracks,
+    bgmTrack,
     badgeSrcById,
   };
 
@@ -328,6 +529,10 @@ function stageSingleFormatProject(opts: {
   const hyperframesJsonPath = join(projectDir, "hyperframes.json");
   writeFileSync(indexHtmlPath, built.html, "utf-8");
   writeFileSync(hyperframesJsonPath, built.hyperframesJson, "utf-8");
+
+  if (config.hyperframesMode === "heygen" && config.hyperframesCreditLimit) {
+    writeProjectCreditLimit(projectDir, config.hyperframesCreditLimit);
+  }
 
   return {
     format,

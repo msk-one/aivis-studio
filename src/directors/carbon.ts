@@ -5,6 +5,7 @@ import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
   ClipMediaPrep,
+  CriticEvaluation,
   DirectorModelId,
   DirectorPlanInput,
   EditBlueprint,
@@ -12,6 +13,7 @@ import type {
   StudioDirector,
 } from "../types/core.js";
 import {
+  buildCriticEvaluationPrompt,
   buildDiagnoseAndPatchPrompt,
   buildDirectorSystemPrompt,
   buildPlanEditPrompt,
@@ -19,13 +21,17 @@ import {
 } from "./prompts.js";
 import {
   BLUEPRINT_PATCH_JSON_SCHEMA,
+  CRITIC_EVALUATION_JSON_SCHEMA,
   EDIT_BLUEPRINT_JSON_SCHEMA,
   PUBLISH_COPY_JSON_SCHEMA,
   extractJsonObject,
   sanitizeAndValidateBlueprint,
+  selectCriticSnapshotImagePaths,
   validateBlueprintPatch,
+  validateDirectorCriticEvaluation,
   validatePublishCopy,
   type DiagnoseAndPatchInput,
+  type EvaluateSnapshotsDirectorInput,
   type GeneratePublishCopyInput,
 } from "./types.js";
 
@@ -336,6 +342,58 @@ export class CarbonStudioDirector implements StudioDirector {
         this.apiKey ? [this.apiKey] : undefined,
       );
       throw new Error(`CarbonStudioDirector.generatePublishCopy failed: ${msg}`);
+    }
+  }
+
+  public async evaluateSnapshots(
+    input: EvaluateSnapshotsDirectorInput,
+  ): Promise<CriticEvaluation> {
+    try {
+      const contentBlocks: Array<Record<string, unknown>> = [
+        {
+          type: "text",
+          text: buildCriticEvaluationPrompt(input),
+        },
+      ];
+
+      for (const imgPath of selectCriticSnapshotImagePaths(input.snapshot)) {
+        if (!imgPath || !fs.existsSync(imgPath)) continue;
+        const data = fs.readFileSync(imgPath).toString("base64");
+        contentBlocks.push({
+          type: "text",
+          text: `Rendered snapshot (${input.format}): ${path.basename(imgPath)}`,
+        });
+        contentBlocks.push({
+          type: "image",
+          data,
+          mime_type: guessImageMimeType(imgPath),
+        });
+      }
+
+      // Stateless evaluation turn (does not overwrite lastInteractionId used by diagnoseAndPatch).
+      const response = await this.client.interactions.create({
+        model: CARBON_API_MODEL,
+        system_instruction: buildDirectorSystemPrompt(this.modelId),
+        input: contentBlocks,
+        generation_config: {
+          thinking_level: "high",
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: CRITIC_EVALUATION_JSON_SCHEMA,
+        },
+      });
+
+      const text = extractInteractionText(response);
+      const parsedJson = extractJsonObject(text);
+      return validateDirectorCriticEvaluation(parsedJson, input);
+    } catch (err) {
+      const msg = redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        this.apiKey ? [this.apiKey] : undefined,
+      );
+      throw new Error(`CarbonStudioDirector.evaluateSnapshots failed: ${msg}`);
     }
   }
 }

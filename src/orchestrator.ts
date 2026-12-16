@@ -23,12 +23,15 @@ import {
 import { createStudioDirector } from "./directors/factory.js";
 import { prepareClipMediaPreps } from "./directors/media-prep.js";
 import {
-  assertOssCommandAllowed,
-  buildOssChildEnv,
-  createOssHyperFramesRunner,
-  OssBoundaryViolationError,
+  assertHyperFramesCommandAllowed,
+  buildHyperFramesChildEnv,
+  createHyperFramesRunner,
+  extractJsonPayload,
+  HyperFramesModeError,
   resolveDefaultChromePath,
-  type OssHyperFramesRunner,
+  type CatchUpResult,
+  type HyperFramesRunner,
+  type OpenEditorResult,
 } from "./hyperframes/index.js";
 import {
   ensureBundledSfxAssets,
@@ -59,13 +62,16 @@ import type {
   EditBlueprint,
   HyperFramesCheckResult,
   HyperFramesLintResult,
+  HyperFramesMode,
   PublishArtifacts,
   PublishCopy,
+  RenderTarget,
   RepairIterationRecord,
   ResolvedStage1Bundle,
   StudioConfig,
   StudioDirector,
   SynthesizedMediaBundle,
+  TtsProviderId,
 } from "./types/core.js";
 
 const execFileAsync = promisify(execFile);
@@ -79,9 +85,18 @@ export interface DoctorCheckItem {
 
 export interface DoctorReport {
   ok: boolean;
+  hyperframesMode: HyperFramesMode;
   ossBoundaryVerified: boolean;
   checks: DoctorCheckItem[];
   configSummary: SafeStudioConfigSummary;
+}
+
+export interface StudioRuntimeOverrides {
+  hyperframesMode?: HyperFramesMode;
+  hyperframesCreditLimit?: number;
+  ttsProvider?: TtsProviderId;
+  bgmFilePath?: string;
+  generativeGraphics?: boolean;
 }
 
 export interface PersistedRunState {
@@ -115,7 +130,7 @@ export interface PersistedRunState {
   };
 }
 
-export interface PlanOptions {
+export interface PlanOptions extends StudioRuntimeOverrides {
   manifestPath?: string;
   inputSource?: string;
   scenarioPrompt: string;
@@ -141,7 +156,7 @@ export interface PlanResult {
   blueprintPath: string;
 }
 
-export interface ComposeOptions {
+export interface ComposeOptions extends StudioRuntimeOverrides {
   runDir: string;
   directorModel?: DirectorModelId;
   config?: StudioConfig;
@@ -158,40 +173,96 @@ export interface ComposeResult {
   projects: DualCompiledProjects;
 }
 
-export interface CritiqueOptions {
+export interface CritiqueOptions extends StudioRuntimeOverrides {
   runDir: string;
   directorModel?: DirectorModelId;
   maxRepairIterations?: number;
   config?: StudioConfig;
   director?: StudioDirector;
+  runner?: CriticOssRunnerLike;
   ossRunner?: CriticOssRunnerLike;
   decisionClient?: DecisionClientLike;
   onProgress?: (message: string) => void;
 }
 
-export interface PreviewOptions {
+export interface PreviewOptions extends StudioRuntimeOverrides {
   runDir: string;
   format: AspectFormat;
   config?: StudioConfig;
-  ossRunner?: OssHyperFramesRunner;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
   onProgress?: (message: string) => void;
 }
 
-export interface RenderOptions {
+export interface EditOptions extends StudioRuntimeOverrides {
+  runDir: string;
+  format?: AspectFormat;
+  preferBrowser?: boolean;
+  config?: StudioConfig;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
+  onProgress?: (message: string) => void;
+}
+
+export interface CatchUpOptions extends StudioRuntimeOverrides {
+  runDir: string;
+  config?: StudioConfig;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
+  onProgress?: (message: string) => void;
+}
+
+export interface FormatCatchUpSummary {
+  format: AspectFormat;
+  projectDir: string;
+  exists: boolean;
+  catchUp: CatchUpResult | null;
+  timelineOk: boolean;
+  timelineDurationSec: number | null;
+  timelineData: unknown;
+}
+
+export interface RunCatchUpResult {
+  runDir: string;
+  vertical: FormatCatchUpSummary;
+  landscape: FormatCatchUpSummary;
+}
+
+export interface ShareOptions extends StudioRuntimeOverrides {
+  runDir: string;
+  format?: AspectFormat;
+  config?: StudioConfig;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
+  onProgress?: (message: string) => void;
+}
+
+export interface ShareResult {
+  format: AspectFormat;
+  projectDir: string;
+  ok: boolean;
+  rawOutput: string;
+}
+
+export interface RenderOptions extends StudioRuntimeOverrides {
   runDir: string;
   directorModel?: DirectorModelId;
+  renderTarget?: RenderTarget;
   noNvenc?: boolean;
   config?: StudioConfig;
   director?: StudioDirector;
-  ossRunner?: OssHyperFramesRunner;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
   mediaClients?: MediaSynthesisClients;
   onProgress?: (message: string) => void;
 }
 
 export interface ProduceOptions extends PlanOptions {
+  renderTarget?: RenderTarget;
   noNvenc?: boolean;
   maxRepairIterations?: number;
-  ossRunner?: OssHyperFramesRunner;
+  runner?: HyperFramesRunner;
+  ossRunner?: HyperFramesRunner;
   decisionClient?: DecisionClientLike;
   mediaClients?: MediaSynthesisClients;
 }
@@ -227,7 +298,63 @@ export function collectConfigSecrets(config?: StudioConfig): string[] {
     config.geminiApiKey,
     config.openaiApiKey,
     config.anthropicApiKey,
+    config.elevenlabsApiKey,
+    config.heygenApiKey,
   ].filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
+function resolveEffectiveConfig(
+  baseConfig: StudioConfig | undefined,
+  overrides: Partial<StudioConfig>,
+): StudioConfig {
+  const definedOverrides: Partial<StudioConfig> = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined) {
+      (definedOverrides as Record<string, unknown>)[key] = value;
+    }
+  }
+  if (!baseConfig) {
+    return loadStudioConfig(definedOverrides);
+  }
+  return {
+    ...baseConfig,
+    ...definedOverrides,
+  };
+}
+
+function runtimeOverridesFrom(
+  opts: StudioRuntimeOverrides,
+): Partial<StudioConfig> {
+  return {
+    hyperframesMode: opts.hyperframesMode,
+    hyperframesCreditLimit: opts.hyperframesCreditLimit,
+    ttsProvider: opts.ttsProvider,
+    bgmFilePath: opts.bgmFilePath,
+    generativeGraphics: opts.generativeGraphics,
+  };
+}
+
+export function extractTimelineDurationSec(data: unknown): number | null {
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const nested =
+    record.timeline && typeof record.timeline === "object"
+      ? (record.timeline as Record<string, unknown>)
+      : null;
+
+  const candidates = [
+    nested?.duration,
+    nested?.totalDurationSec,
+    record.duration,
+    record.totalDurationSec,
+  ];
+
+  for (const candidate of candidates) {
+    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export function scrubErrorMessage(err: unknown, config?: StudioConfig): string {
@@ -324,7 +451,7 @@ function buildFallbackPublishCopy(
 }
 
 /**
- * Runs full environment, submodule, OSS boundary, vendor asset, SFX, and redacted API key checks.
+ * Runs environment, submodule, HyperFrames mode, vendor/SFX asset, TTS provider, and redacted API key checks.
  */
 export async function runDoctor(
   configOverride?: StudioConfig,
@@ -348,7 +475,9 @@ export async function runDoctor(
     id: "bun",
     label: "Bun runtime",
     status: bunProbe.ok ? "pass" : "warn",
-    detail: bunProbe.ok ? `v${bunProbe.versionLine}` : "not on PATH (optional when HyperFrames CLI is built)",
+    detail: bunProbe.ok
+      ? `v${bunProbe.versionLine}`
+      : "not on PATH (optional when HyperFrames CLI is built)",
   });
 
   // 3. FFmpeg + FFprobe + NVENC
@@ -409,26 +538,25 @@ export async function runDoctor(
       : `not initialized at ${config.aivisSubmoduleDir}`,
   });
 
-  // 6. submodules/hyperframes local OSS CLI
+  // 6. submodules/hyperframes CLI
   const hfCliExists = existsSync(config.hyperframesCliBin);
   checks.push({
     id: "hyperframes_cli",
-    label: "submodules/hyperframes local OSS CLI",
+    label: "submodules/hyperframes CLI",
     status: hfCliExists ? "pass" : "fail",
     detail: hfCliExists
       ? config.hyperframesCliBin
       : `missing at ${config.hyperframesCliBin}`,
   });
 
-  // 7. Strict OSS-only HyperFrames boundary self-test (zero HeyGen Cloud dependency)
-  let ossBoundaryVerified = false;
-  let ossDetail = "failed";
+  // 7. HyperFrames execution mode (local free default vs heygen connected mode)
+  let localGuardVerified = false;
   try {
     let blockedCloud = false;
     try {
-      assertOssCommandAllowed("cloud", []);
+      assertHyperFramesCommandAllowed("cloud", [], "local");
     } catch (err) {
-      blockedCloud = err instanceof OssBoundaryViolationError;
+      blockedCloud = err instanceof HyperFramesModeError;
     }
     const stripped = stripHeygenEnv({
       HEYGEN_API_KEY: "dummy",
@@ -439,19 +567,23 @@ export async function runDoctor(
       !("HEYGEN_API_KEY" in stripped) &&
       !("HYPERFRAMES_API_KEY" in stripped) &&
       stripped.SAFE_KEEP === "yes";
-
-    ossBoundaryVerified = blockedCloud && envClean;
-    ossDetail = ossBoundaryVerified
-      ? "verified (cloud/auth commands blocked, HEYGEN_* & HYPERFRAMES_API_KEY stripped)"
-      : "boundary check failed";
-  } catch (err) {
-    ossDetail = scrubErrorMessage(err, config);
+    localGuardVerified = blockedCloud && envClean;
+  } catch {
+    localGuardVerified = false;
   }
+
+  const modeDetail =
+    config.hyperframesMode === "heygen"
+      ? `HyperFrames mode: heygen (cloud render, share links & HeyGen media enabled${
+          config.hyperframesCreditLimit ? `; credit cap=${config.hyperframesCreditLimit}` : ""
+        })`
+      : "HyperFrames mode: local (free local Chrome/FFmpeg; set HYPERFRAMES_MODE=heygen to enable cloud render, share links & HeyGen media)";
+
   checks.push({
-    id: "oss_boundary",
-    label: "OSS-only HyperFrames boundary",
-    status: ossBoundaryVerified ? "pass" : "fail",
-    detail: ossDetail,
+    id: "hyperframes_mode",
+    label: "HyperFrames mode",
+    status: localGuardVerified ? "pass" : "fail",
+    detail: localGuardVerified ? modeDetail : "mode configuration check failed",
   });
 
   // 8. Offline vendor assets
@@ -488,16 +620,51 @@ export async function runDoctor(
         : `${sfxFiles.length}/6 WAV files present (run "npm run generate:sfx" or auto-generated during compose)`,
   });
 
-  // 10. Redacted API keys check
+  // 10. TTS provider configuration
+  let ttsStatus: "pass" | "warn" = "pass";
+  let ttsDetail = "";
+  if (config.ttsProvider === "none") {
+    ttsDetail = "none (narration disabled; uses gameplay audio & clip transcripts)";
+  } else if (config.ttsProvider === "elevenlabs") {
+    if (config.elevenlabsApiKey) {
+      ttsDetail = `elevenlabs (voice=${config.elevenlabsVoiceId}, model=${config.elevenlabsModelId})`;
+    } else {
+      ttsStatus = "warn";
+      ttsDetail = "elevenlabs selected, but ELEVENLABS_API_KEY is unset";
+    }
+  } else if (config.ttsProvider === "heygen") {
+    if (config.hyperframesMode === "heygen") {
+      ttsDetail = `heygen (Starfish TTS via HyperFrames${config.heygenVoiceId ? `, voice=${config.heygenVoiceId}` : ""})`;
+    } else {
+      ttsStatus = "warn";
+      ttsDetail = "heygen selected, but HYPERFRAMES_MODE=local (pass --hf-mode heygen or set HYPERFRAMES_MODE=heygen)";
+    }
+  } else {
+    const resolvedAuto = config.elevenlabsApiKey
+      ? "elevenlabs"
+      : config.hyperframesMode === "heygen"
+        ? "heygen"
+        : "clip-transcripts (set ELEVENLABS_API_KEY or HYPERFRAMES_MODE=heygen for AI voiceover)";
+    ttsDetail = `auto -> ${resolvedAuto}`;
+  }
+  checks.push({
+    id: "tts_provider",
+    label: "Voiceover provider (TTS)",
+    status: ttsStatus,
+    detail: ttsDetail,
+  });
+
+  // 11. Redacted API keys check
   const summary = safeConfigSummary(config);
+  const keySummary = `GEMINI=${summary.geminiApiKey} | OPENAI=${summary.openaiApiKey} | ANTHROPIC=${summary.anthropicApiKey} | ELEVENLABS=${summary.elevenlabsApiKey} | HEYGEN=${summary.heygenApiKey}`;
   let activeKeyValid = false;
   let activeKeyDetail = "";
   try {
     validateApiKeyForDirector(config);
     activeKeyValid = true;
-    activeKeyDetail = `director=${config.directorModel} ready | GEMINI=${summary.geminiApiKey} | OPENAI=${summary.openaiApiKey} | ANTHROPIC=${summary.anthropicApiKey}`;
+    activeKeyDetail = `director=${config.directorModel} ready | ${keySummary}`;
   } catch (err) {
-    activeKeyDetail = `${scrubErrorMessage(err, config)} | GEMINI=${summary.geminiApiKey} | OPENAI=${summary.openaiApiKey} | ANTHROPIC=${summary.anthropicApiKey}`;
+    activeKeyDetail = `${scrubErrorMessage(err, config)} | ${keySummary}`;
   }
   checks.push({
     id: "api_keys",
@@ -509,7 +676,8 @@ export async function runDoctor(
   const ok = checks.every((c) => c.status !== "fail");
   return {
     ok,
-    ossBoundaryVerified,
+    hyperframesMode: config.hyperframesMode,
+    ossBoundaryVerified: localGuardVerified && config.hyperframesMode === "local",
     checks,
     configSummary: summary,
   };
@@ -521,17 +689,11 @@ export async function runDoctor(
  * `edl.json`, `blueprint.json`, and `studio_state.json`.
  */
 export async function runPlan(options: PlanOptions): Promise<PlanResult> {
-  const config =
-    options.config ??
-    loadStudioConfig({
-      directorModel: options.directorModel,
-      defaultFps: options.fps,
-    });
-  const effectiveConfig: StudioConfig = {
-    ...config,
-    directorModel: options.directorModel ?? config.directorModel,
-    defaultFps: options.fps ?? config.defaultFps,
-  };
+  const effectiveConfig = resolveEffectiveConfig(options.config, {
+    directorModel: options.directorModel,
+    defaultFps: options.fps,
+    ...runtimeOverridesFrom(options),
+  });
 
   if (!options.director) {
     validateApiKeyForDirector(effectiveConfig);
@@ -680,12 +842,11 @@ export async function runCompose(
 ): Promise<ComposeResult> {
   const runDir = path.resolve(options.runDir);
   const state = await loadRunState(runDir);
-  const config =
-    options.config ??
-    loadStudioConfig({
-      directorModel: options.directorModel ?? state.directorModel,
-      defaultFps: state.fps,
-    });
+  const config = resolveEffectiveConfig(options.config, {
+    directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
+    defaultFps: !options.config ? state.fps : undefined,
+    ...runtimeOverridesFrom(options),
+  });
 
   const blueprint = await loadBlueprintFromRun(runDir, state);
   const bundle = await resolveStage1Bundle({
@@ -752,19 +913,12 @@ export async function runCritique(
     );
   }
 
-  const baseConfig =
-    options.config ??
-    loadStudioConfig({
-      directorModel: options.directorModel ?? state.directorModel,
-      defaultFps: state.fps,
-      maxRepairIterations: options.maxRepairIterations,
-    });
-  const config: StudioConfig = {
-    ...baseConfig,
-    directorModel: options.directorModel ?? baseConfig.directorModel,
-    maxRepairIterations:
-      options.maxRepairIterations ?? baseConfig.maxRepairIterations,
-  };
+  const config = resolveEffectiveConfig(options.config, {
+    directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
+    defaultFps: !options.config ? state.fps : undefined,
+    maxRepairIterations: options.maxRepairIterations,
+    ...runtimeOverridesFrom(options),
+  });
 
   const blueprint = await loadBlueprintFromRun(runDir, state);
   const bundle = await resolveStage1Bundle({
@@ -776,14 +930,14 @@ export async function runCritique(
   const projects = state.projects;
 
   const director = options.director ?? createStudioDirector(config);
-  const ossRunner = options.ossRunner ?? createOssHyperFramesRunner(config);
+  const hfRunner = options.runner ?? options.ossRunner ?? createHyperFramesRunner(config);
 
   const result = await runCriticRepairLoop({
     config,
     director,
     blueprint,
     projects,
-    ossRunner,
+    ossRunner: hfRunner,
     decisionClient: options.decisionClient,
     onProgress: options.onProgress,
     recompile: async (updatedBlueprint, _iteration, visualTweaks) => {
@@ -833,8 +987,7 @@ export async function runCritique(
 }
 
 /**
- * Opens local open-source `@hyperframes/studio` live preview on `projects/9x16/` or `projects/16x9/`.
- * Enforces the strict OSS-only boundary and stripped HeyGen environment.
+ * Opens `@hyperframes/studio` browser live preview on `projects/9x16/` or `projects/16x9/`.
  */
 export async function runPreview(options: PreviewOptions): Promise<void> {
   const runDir = path.resolve(options.runDir);
@@ -848,12 +1001,13 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
     );
   }
 
-  const config = options.config ?? loadStudioConfig();
+  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
   const args = [projectDir];
-  assertOssCommandAllowed("preview", args);
+  assertHyperFramesCommandAllowed("preview", args, config.hyperframesMode);
 
-  if (options.ossRunner) {
-    await options.ossRunner.runRaw("preview", args);
+  const injectedRunner = options.runner ?? options.ossRunner;
+  if (injectedRunner) {
+    await injectedRunner.runRaw("preview", args);
     return;
   }
 
@@ -864,12 +1018,12 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
   const spawnArgs = isJsEntry ? [cliBin, "preview", ...args] : ["preview", ...args];
 
   options.onProgress?.(
-    `Launching local open-source HyperFrames Studio preview for ${options.format} (${projectDir})...`,
+    `Launching HyperFrames Studio browser preview for ${options.format} (${projectDir})...`,
   );
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(command, spawnArgs, {
-      env: buildOssChildEnv(config),
+      env: buildHyperFramesChildEnv(config),
       stdio: "inherit",
       shell: false,
     });
@@ -879,11 +1033,186 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
         resolvePromise();
       } else {
         rejectPromise(
-          new Error(`Local OSS HyperFrames preview exited with code ${code}`),
+          new Error(`HyperFrames Studio preview exited with code ${code}`),
         );
       }
     });
   });
+}
+
+/**
+ * Opens `projects/<format>/` in the HyperFrames Desktop App, falling back automatically
+ * to Browser Studio (`hyperframes preview`) if the desktop app is not installed or `--browser` is set.
+ */
+export async function runEdit(options: EditOptions): Promise<OpenEditorResult> {
+  const format: AspectFormat = options.format ?? "9x16";
+  const runDir = path.resolve(options.runDir);
+  const projectDir = ensureWithinDirectory(runDir, path.join("projects", format));
+  if (!existsSync(path.join(projectDir, "index.html"))) {
+    throw new Error(
+      `Compiled HyperFrames project not found at "${projectDir}". Run "aivis-studio compose --run ${runDir}" first.`,
+    );
+  }
+
+  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
+  const hfRunner = options.runner ?? options.ossRunner ?? createHyperFramesRunner(config);
+
+  options.onProgress?.(
+    options.preferBrowser
+      ? `Opening ${format} project in HyperFrames Browser Studio (${projectDir})...`
+      : `Opening ${format} project in HyperFrames Desktop App (falls back to Browser Studio)...`,
+  );
+
+  if (hfRunner.openInEditor) {
+    return hfRunner.openInEditor(projectDir, {
+      preferBrowser: options.preferBrowser,
+    });
+  }
+
+  if (!options.preferBrowser) {
+    const openRes = await hfRunner.runRaw("open", [projectDir, "--json"], {
+      timeoutMs: 30_000,
+    });
+    const parsed = extractJsonPayload<{ opened?: boolean }>(openRes.stdout);
+    if (openRes.exitCode === 0 && parsed?.opened === true) {
+      return { openedWith: "desktop-app", projectDir };
+    }
+  }
+
+  await hfRunner.runRaw("preview", [projectDir]);
+  return { openedWith: "browser-studio", projectDir };
+}
+
+async function inspectFormatCatchUp(
+  format: AspectFormat,
+  runDir: string,
+  hfRunner: HyperFramesRunner,
+): Promise<FormatCatchUpSummary> {
+  const projectDir = ensureWithinDirectory(runDir, path.join("projects", format));
+  const exists = existsSync(path.join(projectDir, "index.html"));
+  if (!exists) {
+    return {
+      format,
+      projectDir,
+      exists: false,
+      catchUp: null,
+      timelineOk: false,
+      timelineDurationSec: null,
+      timelineData: null,
+    };
+  }
+
+  let catchUp: CatchUpResult | null = null;
+  try {
+    if (hfRunner.catchUp) {
+      catchUp = await hfRunner.catchUp(projectDir);
+    } else {
+      const res = await hfRunner.runRaw("catch-up", [projectDir, "--json"], {
+        timeoutMs: 30_000,
+      });
+      const parsed = extractJsonPayload<{
+        project?: string;
+        turns?: Array<{ at?: string; asked?: string; did?: string; files?: string[] }>;
+        files?: string[];
+      }>(res.stdout);
+      catchUp = {
+        project: parsed?.project ?? projectDir,
+        turns: Array.isArray(parsed?.turns) ? parsed.turns : [],
+        files: Array.isArray(parsed?.files) ? parsed.files : [],
+        rawOutput: [res.stdout, res.stderr].filter(Boolean).join("\n").trim(),
+      };
+    }
+  } catch {
+    catchUp = null;
+  }
+
+  let timelineOk = false;
+  let timelineData: unknown = null;
+  let timelineDurationSec: number | null = null;
+  try {
+    const tl = await hfRunner.timeline(projectDir);
+    timelineOk = tl.ok;
+    timelineData = tl.data;
+    timelineDurationSec = extractTimelineDurationSec(tl.data);
+  } catch {
+    timelineOk = false;
+    timelineData = null;
+    timelineDurationSec = null;
+  }
+
+  return {
+    format,
+    projectDir,
+    exists: true,
+    catchUp,
+    timelineOk,
+    timelineDurationSec,
+    timelineData,
+  };
+}
+
+/**
+ * Runs `hyperframes catch-up` and `hyperframes timeline` on `projects/9x16/` and `projects/16x9/`
+ * to inspect any human edits made in the HyperFrames Desktop App or Browser Studio.
+ */
+export async function runCatchUp(
+  options: CatchUpOptions,
+): Promise<RunCatchUpResult> {
+  const runDir = path.resolve(options.runDir);
+  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
+  const hfRunner = options.runner ?? options.ossRunner ?? createHyperFramesRunner(config);
+
+  options.onProgress?.(`Inspecting HyperFrames Studio edits and timelines in ${runDir}...`);
+
+  const [vertical, landscape] = await Promise.all([
+    inspectFormatCatchUp("9x16", runDir, hfRunner),
+    inspectFormatCatchUp("16x9", runDir, hfRunner),
+  ]);
+
+  return {
+    runDir,
+    vertical,
+    landscape,
+  };
+}
+
+/**
+ * Publishes a shareable HyperFrames review link for `projects/<format>/`.
+ * Requires `--hf-mode heygen` (`HYPERFRAMES_MODE=heygen`).
+ */
+export async function runShare(options: ShareOptions): Promise<ShareResult> {
+  const format: AspectFormat = options.format ?? "9x16";
+  const runDir = path.resolve(options.runDir);
+  const projectDir = ensureWithinDirectory(runDir, path.join("projects", format));
+  if (!existsSync(path.join(projectDir, "index.html"))) {
+    throw new Error(
+      `Compiled HyperFrames project not found at "${projectDir}". Run "aivis-studio compose --run ${runDir}" first.`,
+    );
+  }
+
+  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
+  assertHyperFramesCommandAllowed("share", [projectDir], config.hyperframesMode);
+
+  const hfRunner = options.runner ?? options.ossRunner ?? createHyperFramesRunner(config);
+  options.onProgress?.(`Creating HyperFrames share link for ${format} (${projectDir})...`);
+
+  if (hfRunner.share) {
+    const res = await hfRunner.share(projectDir);
+    return {
+      format,
+      projectDir,
+      ok: res.ok,
+      rawOutput: res.rawOutput,
+    };
+  }
+
+  const raw = await hfRunner.runRaw("share", [projectDir], { timeoutMs: 180_000 });
+  return {
+    format,
+    projectDir,
+    ok: raw.exitCode === 0,
+    rawOutput: [raw.stdout, raw.stderr].filter(Boolean).join("\n").trim(),
+  };
 }
 
 function makeDefaultEmptyLint(): HyperFramesLintResult {
@@ -929,9 +1258,10 @@ function makeDefaultEmptyCritic(format: AspectFormat): CriticEvaluation {
 }
 
 /**
- * Phase 4 (`render`): runs local OSS HyperFrames render on both `9x16` and `16x9`,
- * applies 2-pass `-14 LUFS` mastering, verifies rendered outputs with FFmpeg/FFprobe,
- * generates copy & thumbnails, and emits the `publish/` bundle.
+ * Phase 4 (`render`): syncs any human HyperFrames Studio UI edits via `catch-up` + `timeline`,
+ * renders both `9x16` and `16x9` (locally or via HyperFrames Cloud), applies 2-pass `-14 LUFS`
+ * mastering, verifies rendered outputs with FFmpeg/FFprobe, generates copy & thumbnails,
+ * and emits the `publish/` bundle.
  */
 export async function runRender(
   options: RenderOptions,
@@ -944,16 +1274,20 @@ export async function runRender(
     );
   }
 
-  const config =
-    options.config ??
-    loadStudioConfig({
-      directorModel: options.directorModel ?? state.directorModel,
-      defaultFps: state.fps,
-    });
-  const effectiveConfig: StudioConfig = {
-    ...config,
-    directorModel: options.directorModel ?? config.directorModel,
-  };
+  const effectiveConfig = resolveEffectiveConfig(options.config, {
+    directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
+    defaultFps: !options.config ? state.fps : undefined,
+    ...runtimeOverridesFrom(options),
+  });
+
+  const renderTarget: RenderTarget = options.renderTarget ?? "local";
+  if (renderTarget === "cloud") {
+    assertHyperFramesCommandAllowed(
+      "cloud",
+      ["render"],
+      effectiveConfig.hyperframesMode,
+    );
+  }
 
   const blueprint = await loadBlueprintFromRun(runDir, state);
   const bundle = await resolveStage1Bundle({
@@ -962,7 +1296,35 @@ export async function runRender(
     config: effectiveConfig,
   });
   const projects = state.projects;
-  const ossRunner = options.ossRunner ?? createOssHyperFramesRunner(effectiveConfig);
+  const hfRunner =
+    options.runner ?? options.ossRunner ?? createHyperFramesRunner(effectiveConfig);
+
+  // Best-effort sync with any human edits made in HyperFrames Desktop App or Browser Studio
+  let expected9x16DurationSec = projects.vertical.totalDurationSec;
+  let expected16x9DurationSec = projects.landscape.totalDurationSec;
+  try {
+    const sync = await runCatchUp({
+      runDir,
+      config: effectiveConfig,
+      runner: hfRunner,
+    });
+    const editedCount =
+      (sync.vertical.catchUp?.turns.length ?? 0) +
+      (sync.landscape.catchUp?.turns.length ?? 0);
+    if (editedCount > 0) {
+      options.onProgress?.(
+        `HyperFrames Catch-Up: detected ${editedCount} Studio edit turn(s); honoring updated timelines.`,
+      );
+    }
+    if (sync.vertical.timelineDurationSec !== null) {
+      expected9x16DurationSec = sync.vertical.timelineDurationSec;
+    }
+    if (sync.landscape.timelineDurationSec !== null) {
+      expected16x9DurationSec = sync.landscape.timelineDurationSec;
+    }
+  } catch {
+    // Best-effort only: proceed using compiled project metadata if catch-up/timeline is unavailable
+  }
 
   const rendersDir = path.join(runDir, "renders");
   const publishDir = path.join(runDir, "publish");
@@ -974,19 +1336,40 @@ export async function runRender(
   const final9x16Path = path.join(publishDir, "final_9x16.mp4");
   const final16x9Path = path.join(publishDir, "final_16x9.mp4");
 
-  options.onProgress?.("OSS Render: rendering 9x16 vertical HyperFrames project locally...");
-  await ossRunner.render(projects.vertical.projectDir, {
-    outputPath: raw9x16Path,
-    fps: projects.vertical.fps,
-    quality: "delivery",
-  });
+  if (renderTarget === "cloud") {
+    if (!hfRunner.cloudRender) {
+      throw new Error(
+        "Configured HyperFrames runner does not support cloudRender.",
+      );
+    }
+    options.onProgress?.("Render (cloud): rendering 9x16 vertical HyperFrames project on HyperFrames Cloud...");
+    await hfRunner.cloudRender(projects.vertical.projectDir, {
+      outputPath: raw9x16Path,
+      fps: projects.vertical.fps,
+      quality: "delivery",
+    });
 
-  options.onProgress?.("OSS Render: rendering 16x9 landscape HyperFrames project locally...");
-  await ossRunner.render(projects.landscape.projectDir, {
-    outputPath: raw16x9Path,
-    fps: projects.landscape.fps,
-    quality: "delivery",
-  });
+    options.onProgress?.("Render (cloud): rendering 16x9 landscape HyperFrames project on HyperFrames Cloud...");
+    await hfRunner.cloudRender(projects.landscape.projectDir, {
+      outputPath: raw16x9Path,
+      fps: projects.landscape.fps,
+      quality: "delivery",
+    });
+  } else {
+    options.onProgress?.("Render (local): rendering 9x16 vertical HyperFrames project...");
+    await hfRunner.render(projects.vertical.projectDir, {
+      outputPath: raw9x16Path,
+      fps: projects.vertical.fps,
+      quality: "delivery",
+    });
+
+    options.onProgress?.("Render (local): rendering 16x9 landscape HyperFrames project...");
+    await hfRunner.render(projects.landscape.projectDir, {
+      outputPath: raw16x9Path,
+      fps: projects.landscape.fps,
+      quality: "delivery",
+    });
+  }
 
   options.onProgress?.("Mastering: applying 2-pass EBU R128 -14 LUFS loudness normalization...");
   const [mastering9x16, mastering16x9] = await Promise.all([
@@ -1004,13 +1387,13 @@ export async function runRender(
       format: "9x16",
       width: projects.vertical.width,
       height: projects.vertical.height,
-      minDurationSec: Math.max(0.5, projects.vertical.totalDurationSec * 0.75),
+      minDurationSec: Math.max(0.5, expected9x16DurationSec * 0.75),
     }),
     verifyRenderedVideo(final16x9Path, {
       format: "16x9",
       width: projects.landscape.width,
       height: projects.landscape.height,
-      minDurationSec: Math.max(0.5, projects.landscape.totalDurationSec * 0.75),
+      minDurationSec: Math.max(0.5, expected16x9DurationSec * 0.75),
     }),
   ]);
 
@@ -1028,15 +1411,21 @@ export async function runRender(
     copy = buildFallbackPublishCopy(blueprint, projects);
   }
 
-  options.onProgress?.("Thumbnails: generating 9x16 & 16x9 publish thumbnails...");
-  const { thumb9x16Path, thumb16x9Path } = await generateThumbnails({
+  options.onProgress?.("Thumbnails: capturing 9x16 & 16x9 publish thumbnails...");
+  const thumbnailInput: Parameters<typeof generateThumbnails>[0] & {
+    compiledProjects?: DualCompiledProjects;
+    runner?: HyperFramesRunner;
+  } = {
     blueprint,
     solvedScenes: projects.landscape.solvedScenes,
     copy,
     outputDir: publishDir,
     config: effectiveConfig,
     client: options.mediaClients?.graphics,
-  });
+    compiledProjects: projects,
+    runner: hfRunner,
+  };
+  const { thumb9x16Path, thumb16x9Path } = await generateThumbnails(thumbnailInput);
 
   options.onProgress?.("Publish Bundle: writing PUBLISH.md, publish_metadata.json & qa_certificate.json...");
   const artifacts = await assemblePublishBundle({
@@ -1044,6 +1433,7 @@ export async function runRender(
     runDir,
     blueprint,
     copy,
+    hyperframesMode: effectiveConfig.hyperframesMode,
     vertical: {
       finalVideoPath: final9x16Path,
       thumbnailPath: thumb9x16Path,
@@ -1075,6 +1465,7 @@ export async function runRender(
 export async function runProduce(
   options: ProduceOptions,
 ): Promise<ProduceResult> {
+  const runtimeOverrides = runtimeOverridesFrom(options);
   const plan = await runPlan(options);
 
   const compose = await runCompose({
@@ -1083,6 +1474,7 @@ export async function runProduce(
     config: options.config,
     mediaClients: options.mediaClients,
     onProgress: options.onProgress,
+    ...runtimeOverrides,
   });
 
   const critique = await runCritique({
@@ -1091,20 +1483,25 @@ export async function runProduce(
     maxRepairIterations: options.maxRepairIterations,
     config: options.config,
     director: options.director,
+    runner: options.runner,
     ossRunner: options.ossRunner,
     decisionClient: options.decisionClient,
     onProgress: options.onProgress,
+    ...runtimeOverrides,
   });
 
   const publish = await runRender({
     runDir: plan.runDir,
     directorModel: options.directorModel,
+    renderTarget: options.renderTarget,
     noNvenc: options.noNvenc,
     config: options.config,
     director: options.director,
+    runner: options.runner,
     ossRunner: options.ossRunner,
     mediaClients: options.mediaClients,
     onProgress: options.onProgress,
+    ...runtimeOverrides,
   });
 
   return {
