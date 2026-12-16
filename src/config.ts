@@ -162,6 +162,14 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
   const bgmFilePath = overrides.bgmFilePath ?? process.env.BGM_FILE?.trim() ?? undefined;
   const generativeGraphics =
     overrides.generativeGraphics ?? parseOptionalBoolean(process.env.GENERATIVE_GRAPHICS, false);
+  const brandStylePath =
+    overrides.brandStylePath ?? process.env.AIVIS_BRAND_STYLE_PATH?.trim() ?? undefined;
+  const viralPlaybookPath =
+    overrides.viralPlaybookPath ?? process.env.AIVIS_VIRAL_PLAYBOOK_PATH?.trim() ?? undefined;
+  const burnCaptions9x16 =
+    overrides.burnCaptions9x16 ?? parseOptionalBoolean(process.env.AIVIS_BURN_CAPTIONS_9X16, true);
+  const burnCaptions16x9 =
+    overrides.burnCaptions16x9 ?? parseOptionalBoolean(process.env.AIVIS_BURN_CAPTIONS_16X9, false);
 
   const geminiApiKey = overrides.geminiApiKey ?? process.env.GEMINI_API_KEY?.trim() ?? undefined;
   const openaiApiKey = overrides.openaiApiKey ?? process.env.OPENAI_API_KEY?.trim() ?? undefined;
@@ -182,7 +190,7 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
 
   const maxRepairIterations =
     overrides.maxRepairIterations ??
-    Math.max(0, Math.floor(parseOptionalNumber(process.env.AIVIS_STUDIO_MAX_REPAIR_ITERATIONS, 3)));
+    Math.max(0, Math.floor(parseOptionalNumber(process.env.AIVIS_STUDIO_MAX_REPAIR_ITERATIONS, 1)));
 
   return {
     repoRoot,
@@ -202,6 +210,10 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
     heygenVoiceId: heygenVoiceId || undefined,
     bgmFilePath: bgmFilePath || undefined,
     generativeGraphics,
+    brandStylePath: brandStylePath || undefined,
+    viralPlaybookPath: viralPlaybookPath || undefined,
+    burnCaptions9x16,
+    burnCaptions16x9,
     geminiApiKey: geminiApiKey || undefined,
     openaiApiKey: openaiApiKey || undefined,
     anthropicApiKey: anthropicApiKey || undefined,

@@ -12,9 +12,13 @@ export {
   computeVerticalFrameLayout,
   getSafeZoneBounds,
   getOverlaySlotBox,
+  getOrganicShortCaptionBand,
+  getComponentAnchorBox,
   type SafeZoneBounds,
   type PixelBox,
   type FrameLayoutSpec,
+  type OrganicCaptionBand,
+  type ComponentAnchorBox,
 } from "./framing.js";
 
 export {

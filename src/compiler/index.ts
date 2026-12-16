@@ -10,6 +10,7 @@ export {
   type BuildCompositionHtmlInput,
   type BuiltCompositionDocument,
   type CompiledBgmTrackRef,
+  type CompiledBrandFontRef,
   type CompiledMediaAssetRefs,
   type CompiledSfxTrackRef,
   type CompiledVoiceTrackRef,

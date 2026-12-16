@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadValidatedManifestBundle } from "../src/aivis/bridge.js";
+import { selectVarietyBalancedClips } from "../src/aivis/variety.js";
 import { loadStudioConfig } from "../src/config.js";
 import {
   evaluateSnapshotsWithDecision1,
@@ -16,13 +17,23 @@ import {
   AstraStudioDirector,
   CarbonStudioDirector,
   FableStudioDirector,
+  buildPlanEditPrompt,
+  buildPublishCopyPrompt,
   createStudioDirector,
   prepareClipMediaPreps,
+  sanitizeAndValidateBlueprint,
   type AstraClientLike,
   type CarbonClientLike,
   type FableClientLike,
 } from "../src/directors/index.js";
+import {
+  discoverHighPerformingYouTubeVideos,
+  measureReferenceVideoGrammar,
+  parseViewCountText,
+} from "../src/research/index.js";
 import type {
+  BrandStyleKit,
+  CatalogClip,
   CompiledProjectInfo,
   CriticEvaluation,
   DirectorPlanInput,
@@ -31,6 +42,7 @@ import type {
   HyperFramesLintResult,
   SnapshotCaptureResult,
   Stage1Manifest,
+  TopicViralPlaybook,
 } from "../src/types/core.js";
 
 const tempDirs: string[] = [];
@@ -544,7 +556,8 @@ describe("AstraStudioDirector (gpt-6.3-astra)", () => {
     expect(bp.directorModel).toBe("astra-6.3");
     expect(calls[0]?.model).toBe(ASTRA_API_MODEL);
     expect(calls[0]?.tools).toEqual([{ type: "video_read", execution: "server" }]);
-    expect(calls[0]?.reasoning).toEqual({ effort: "high" });
+    expect(calls[0]?.reasoning).toEqual({ effort: "medium" });
+    expect(calls[0]?.service_tier).toBeUndefined();
     expect(mockClient.files.create).toHaveBeenCalledTimes(1);
     expect(mockClient.files.delete).toHaveBeenCalledWith("file_astra_001");
 
@@ -565,9 +578,11 @@ describe("AstraStudioDirector (gpt-6.3-astra)", () => {
       iteration: 1,
     });
     expect(calls[1]?.previous_response_id).toBe("resp_001");
+    expect(calls[1]?.reasoning).toEqual({ effort: "medium" });
     expect(patch.captionScaleMultiplier).toBe(0.92);
 
     const copy = await director.generatePublishCopy({ blueprint: bp, manifest: input.manifest });
+    expect(calls[2]?.reasoning).toEqual({ effort: "low" });
     expect(copy.youtubeTitle).toContain("Castle");
   });
 });
@@ -1014,6 +1029,8 @@ describe("Self-sufficient Visual Critic (evaluateSnapshots) across all 3 Directo
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.model).toBe(ASTRA_API_MODEL);
+    expect(calls[0]?.reasoning).toEqual({ effort: "low" });
+    expect(calls[0]?.service_tier).toBeUndefined();
     const userMsg = (calls[0]?.input as Array<{ content: Array<Record<string, unknown>> }>)[0]!;
     expect(
       userMsg.content.some(
@@ -1202,5 +1219,314 @@ describe("Factory validation & media-prep integration", () => {
     const header = fs.readFileSync(prep.filmstripPath).subarray(0, 8);
     expect(header.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
     expect(prep.rmsEnvelopeSummary).toMatch(/^audio=/);
+  });
+});
+
+describe("Variety-balanced clip selection, research discovery, feature_box & playbook injection", () => {
+  function makeSyntheticClip(
+    id: string,
+    rank: number,
+    creator: string,
+    fileId: string,
+    composite: number,
+    hook: number,
+    pacing: string,
+    tags: string[],
+  ): CatalogClip {
+    const { input } = createFixturePlanInput();
+    const base = input.manifest.clips[0]!;
+    return {
+      ...base,
+      clip_id: id,
+      rank,
+      source_subfolder: creator,
+      source_file_id: fileId,
+      source_filename: `${fileId}.mp4`,
+      pacing_curve: pacing,
+      editorial_hook_tags: tags,
+      scores: {
+        ...base.scores,
+        composite_score: composite,
+        hook_strength_first_2s: hook,
+      },
+    };
+  }
+
+  it("selectVarietyBalancedClips anchors on highest composite/hook blend, diversifies creators/VODs via MMR, and never drops clips when count <= limit", () => {
+    const clips: CatalogClip[] = [
+      makeSyntheticClip("c_a1", 1, "CreatorA", "vod_a1", 92, 90, "fast_cut", ["build", "reveal"]),
+      makeSyntheticClip("c_a2", 2, "CreatorA", "vod_a1", 90, 88, "fast_cut", ["build", "reveal"]),
+      makeSyntheticClip("c_a3", 3, "CreatorA", "vod_a2", 89, 86, "fast_cut", ["build"]),
+      makeSyntheticClip("c_b1", 4, "CreatorB", "vod_b1", 84, 82, "slow_build", ["combat", "ignition"]),
+      makeSyntheticClip("c_c1", 5, "CreatorC", "vod_c1", 81, 80, "escalating", ["physics", "chaos"]),
+    ];
+
+    const picked3 = selectVarietyBalancedClips(clips, 3);
+    expect(picked3).toHaveLength(3);
+    // Anchor #1 must be c_a1 (0.55*92 + 0.45*90 = 91.1)
+    expect(picked3[0]?.clip_id).toBe("c_a1");
+    // Picks 2 & 3 should diversify across CreatorB & CreatorC rather than taking CreatorA duplicates
+    expect(new Set(picked3.map((c) => c.source_subfolder))).toEqual(
+      new Set(["CreatorA", "CreatorB", "CreatorC"]),
+    );
+
+    // Determinism check
+    expect(selectVarietyBalancedClips(clips, 3).map((c) => c.clip_id)).toEqual(
+      picked3.map((c) => c.clip_id),
+    );
+
+    // Never drops clips when clips.length <= limit
+    const pickedAll = selectVarietyBalancedClips(clips, 10);
+    expect(pickedAll).toHaveLength(clips.length);
+    expect(new Set(pickedAll.map((c) => c.clip_id))).toEqual(
+      new Set(clips.map((c) => c.clip_id)),
+    );
+  });
+
+  it("parseViewCountText accurately parses comma-formatted, K, M, and B view count strings", () => {
+    expect(parseViewCountText("634,083 views")).toBe(634_083);
+    expect(parseViewCountText("1.4M views")).toBe(1_400_000);
+    expect(parseViewCountText("312K views")).toBe(312_000);
+    expect(parseViewCountText("2.5B views")).toBe(2_500_000_000);
+    expect(parseViewCountText("980 views")).toBe(980);
+    expect(parseViewCountText("No views")).toBe(0);
+    expect(parseViewCountText("")).toBe(0);
+  });
+
+  it("discoverHighPerformingYouTubeVideos extracts ytInitialData entries, enforces minViews, deduplicates, and sorts descending", async () => {
+    const fakeYtData = {
+      contents: {
+        twoColumnSearchResultsRenderer: {
+          primaryContents: {
+            sectionListRenderer: {
+              contents: [
+                {
+                  itemSectionRenderer: {
+                    contents: [
+                      {
+                        videoRenderer: {
+                          videoId: "vid_low_01",
+                          title: { runs: [{ text: "Small Clip" }] },
+                          ownerText: { runs: [{ text: "SmallChan" }] },
+                          viewCountText: { simpleText: "45,000 views" },
+                          lengthText: { simpleText: "4:12" },
+                        },
+                      },
+                      {
+                        videoRenderer: {
+                          videoId: "vid_hit_01",
+                          title: { runs: [{ text: "Huge Mod Showcase" }] },
+                          ownerText: { runs: [{ text: "MegaCreator" }] },
+                          viewCountText: { simpleText: "634,083 views" },
+                          lengthText: { simpleText: "8:20" },
+                        },
+                      },
+                      {
+                        reelItemRenderer: {
+                          videoId: "vid_short_01",
+                          headline: { simpleText: "Insane Castle Physics Short" },
+                          viewCountText: { simpleText: "1.4M views" },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const fakeHtml = `<html><script>var ytInitialData = ${JSON.stringify(fakeYtData)};</script></html>`;
+    const mockFetch = vi.fn(async () => ({
+      ok: true,
+      text: async () => fakeHtml,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    })) as unknown as typeof fetch;
+
+    const results = await discoverHighPerformingYouTubeVideos({
+      topic: "Oblivion Remastered",
+      minViews: 250_000,
+      maxResults: 10,
+      fetchImpl: mockFetch,
+    });
+
+    expect(results).toHaveLength(2);
+    expect(results[0]?.videoId).toBe("vid_short_01");
+    expect(results[0]?.viewCount).toBe(1_400_000);
+    expect(results[0]?.isShort).toBe(true);
+    expect(results[1]?.videoId).toBe("vid_hit_01");
+    expect(results[1]?.viewCount).toBe(634_083);
+  });
+
+  it("measureReferenceVideoGrammar extracts probe, cuts, events, and look metrics gracefully", async () => {
+    const mockRunner = {
+      mode: "local" as const,
+      runRaw: vi.fn(async (_cmd: string, args: string[]) => {
+        const op = args[0];
+        if (op === "probe") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ width: 1080, height: 1920, fps: 60, duration: 30 }),
+            stderr: "",
+          };
+        }
+        if (op === "cuts") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              cuts: [{ t: 2.0 }, { t: 5.0 }, { t: 9.0 }],
+              shots: [{ seconds: 2.0 }, { seconds: 3.0 }, { seconds: 4.0 }, { seconds: 21.0 }],
+            }),
+            stderr: "",
+          };
+        }
+        if (op === "events") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              events: [{ type: "cut", t: 0.4 }, { type: "appear", t: 1.2 }, { type: "cut", t: 2.0 }, { type: "cut", t: 5.0 }],
+              sound: { bpm: 128 },
+            }),
+            stderr: "",
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ luma: 112.4, contrast: 58.1, saturation: 0.44, warmth: 12.5 }),
+          stderr: "",
+        };
+      }),
+      lint: vi.fn(),
+      check: vi.fn(),
+      snapshot: vi.fn(),
+      render: vi.fn(),
+      timeline: vi.fn(),
+      doctor: vi.fn(),
+    };
+
+    const grammar = await measureReferenceVideoGrammar({
+      videoPath: "ref_short.mp4",
+      runner: mockRunner,
+    });
+    expect(grammar.width).toBe(1080);
+    expect(grammar.height).toBe(1920);
+    expect(grammar.cutCount).toBe(3);
+    expect(grammar.cutsPerMinute).toBe(6);
+    expect(grammar.medianShotDurationSec).toBe(3.5);
+    expect(grammar.first3sEventCount).toBe(3);
+    expect(grammar.lookSummary?.brightness).toBe(112.4);
+    expect(grammar.notes.some((n) => n.includes("128 BPM"))).toBe(true);
+  });
+
+  it("normalizes feature_box overlays to top_right by default and preserves expanded overlay positions", () => {
+    const { input } = createFixturePlanInput();
+    const raw = createSampleRawBlueprintJson({
+      heroOverlays: [
+        {
+          id: "ov_feature",
+          sceneIndex: 0,
+          startInSceneSec: 0.1,
+          durationSec: 2.2,
+          kind: "feature_box",
+          position: "invalid_pos" as unknown as "top_right",
+          eyebrow: "MOD FEATURE",
+          headline: "MULTI-SELECT CASTLE DRAG",
+          entranceAnimation: "slide_up",
+        },
+        {
+          id: "ov_lower",
+          sceneIndex: 1,
+          startInSceneSec: 0.2,
+          durationSec: 2.0,
+          kind: "lower_third",
+          position: "lower_left",
+          headline: "STRIFE BUILD",
+          entranceAnimation: "scale_pop",
+        },
+      ],
+    });
+
+    const bp = sanitizeAndValidateBlueprint(raw, input, "fable-5.2");
+    expect(bp.heroOverlays[0]?.kind).toBe("feature_box");
+    expect(bp.heroOverlays[0]?.position).toBe("top_right");
+    expect(bp.heroOverlays[1]?.kind).toBe("lower_third");
+    expect(bp.heroOverlays[1]?.position).toBe("lower_left");
+  });
+
+  it("injects BrandStyleKit, TopicViralPlaybook, VFX speed-ramp/shader steering, and titleFormulas into prompts", () => {
+    const { input } = createFixturePlanInput();
+    const brandKit: BrandStyleKit = {
+      brandName: "OB:MP Official",
+      sourcePath: "/tmp/obmp",
+      themeOverrides: {
+        groundHex: "#090D16",
+        accentHex: "#E8B931",
+        displayFont: "Space Grotesk",
+      },
+      cssVariables: { "--brand-accent": "#E8B931" },
+      customBrandCss: "",
+      fonts: [],
+      watermarkTag: "OB:MP",
+      editorialGuidelines: "Keep imperial gold accents crisp and preserve HUD readability.",
+    };
+    const viralPlaybook: TopicViralPlaybook = {
+      schemaVersion: "1.0.0",
+      topic: "Oblivion Remastered Multiplayer",
+      minViews: 250_000,
+      generatedAtUtc: "2026-12-16T00:00:00Z",
+      directorModel: "fable-5.2",
+      benchmarkVideos: [
+        {
+          videoId: "abc123",
+          url: "https://www.youtube.com/watch?v=abc123",
+          title: "Oblivion Multiplayer Changes Everything",
+          channel: "TopCreator",
+          viewCount: 820_000,
+          viewCountText: "820K views",
+          durationText: "10:15",
+          isShort: false,
+          whyItClicked: "Instant co-op chaos in Frame 0",
+        },
+      ],
+      topChannels: [],
+      platformGuidelines: {
+        youtube16x9: ["Clean widescreen with .srt sidecars"],
+        shorts9x16: ["Punch-zoom on 1.5s hook beat"],
+        reddit: ["Lead with authentic co-op physics moment"],
+      },
+      directorDirectives: {
+        recommendedTargetDurationSec: 42,
+        idealSceneDurationRangeSec: [2.8, 5.5],
+        minDistinctClipsRatio: 0.9,
+        shaderTransitionRatio: 0.65,
+        openingHookRule: "Open on co-op castle chaos at t=0.0s",
+        featureBoxRule: "Use top_right feature_box for mod mechanics",
+        titleFormulas: ["Oblivion Multiplayer Just Broke Physics"],
+      },
+      summaryMarkdown: "# Playbook",
+    };
+
+    const planPrompt = buildPlanEditPrompt(
+      { ...input, brandKit, viralPlaybook },
+      "astra-6.3",
+    );
+    expect(planPrompt).toContain("BRAND STYLE KIT LOCKED: OB:MP Official");
+    expect(planPrompt).toContain("accentHex=#E8B931");
+    expect(planPrompt).toContain("imperial gold accents crisp");
+    expect(planPrompt).toContain('VIRAL TOPIC PLAYBOOK ("Oblivion Remastered Multiplayer"');
+    expect(planPrompt).toContain("Clean widescreen with .srt sidecars");
+    expect(planPrompt).toContain("Punch-zoom on 1.5s hook beat");
+    expect(planPrompt).toContain('kind: "feature_box"');
+    expect(planPrompt).toContain('position: "top_right"');
+    expect(planPrompt).toContain("DO NOT reuse the same `clipId`");
+
+    const bp = sanitizeAndValidateBlueprint(createSampleRawBlueprintJson(), input, "fable-5.2");
+    const copyPrompt = buildPublishCopyPrompt({
+      blueprint: bp,
+      manifest: input.manifest,
+      viralPlaybook,
+    });
+    expect(copyPrompt).toContain("Oblivion Multiplayer Just Broke Physics");
   });
 });

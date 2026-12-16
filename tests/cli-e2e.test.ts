@@ -173,10 +173,11 @@ describe("CLI & End-to-End Orchestrator", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("buildCliProgram exposes all 10 studio commands and shared runtime flags", () => {
+  it("buildCliProgram exposes all 12 studio commands and shared runtime flags", () => {
     const program = buildCliProgram();
     const names = program.commands.map((c) => c.name()).sort();
     expect(names).toEqual([
+      "brand",
       "catch-up",
       "compose",
       "critique",
@@ -186,6 +187,7 @@ describe("CLI & End-to-End Orchestrator", () => {
       "preview",
       "produce",
       "render",
+      "research",
       "share",
     ]);
 
@@ -195,11 +197,29 @@ describe("CLI & End-to-End Orchestrator", () => {
     expect(globalFlags).toContain("--tts-provider");
     expect(globalFlags).toContain("--bgm-file");
     expect(globalFlags).toContain("--generative-graphics");
+    expect(globalFlags).toContain("--style");
+    expect(globalFlags).toContain("--playbook");
+    expect(globalFlags).toContain("--burn-captions-16x9");
+    expect(globalFlags).toContain("--no-burn-captions-9x16");
 
     const renderCmd = program.commands.find((c) => c.name() === "render");
     expect(renderCmd?.options.map((o) => o.long)).toContain("--render-target");
     const produceCmd = program.commands.find((c) => c.name() === "produce");
     expect(produceCmd?.options.map((o) => o.long)).toContain("--render-target");
+    expect(produceCmd?.options.map((o) => o.long)).toContain("--style");
+    expect(produceCmd?.options.map((o) => o.long)).toContain("--playbook");
+
+    const researchCmd = program.commands.find((c) => c.name() === "research");
+    const researchFlags = researchCmd?.options.map((o) => o.long) ?? [];
+    expect(researchFlags).toContain("--topic");
+    expect(researchFlags).toContain("--min-views");
+    expect(researchFlags).toContain("--director-model");
+    expect(researchFlags).toContain("--reference-video");
+    expect(researchFlags).toContain("--output");
+
+    const brandCmd = program.commands.find((c) => c.name() === "brand");
+    const inspectCmd = brandCmd?.commands.find((c) => c.name() === "inspect");
+    expect(inspectCmd?.options.map((o) => o.long)).toContain("--style");
   });
 
   it("runDoctor reports HyperFrames mode neutrally and redacts GEMINI, OPENAI, ELEVENLABS & HEYGEN keys", async () => {

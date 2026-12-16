@@ -15,6 +15,8 @@ export const LOCAL_HYPERFRAMES_COMMANDS = [
   "lint",
   "check",
   "snapshot",
+  "measure",
+  "capture",
   "preview",
   "open",
   "catch-up",
@@ -32,6 +34,7 @@ export const HEYGEN_HYPERFRAMES_COMMANDS = [
   "share",
   "media-use",
   "templates",
+  "reverse",
 ] as const;
 
 /** Backward-compatible alias for local commands. */
@@ -85,8 +88,8 @@ export const OssBoundaryViolationError = HyperFramesModeError;
 
 /**
  * Validates that a HyperFrames CLI subcommand is permitted under the user's chosen mode:
- * - `"local"` (default): runs free local commands only (`lint`, `check`, `snapshot`, `preview`, `open`, `catch-up`, `render`, `timeline`, `audio`, `beats`, `normalize-audio`, `doctor`).
- * - `"heygen"`: additionally enables HeyGen-connected commands (`auth`, `cloud`, `share`, `media-use`, `templates`).
+ * - `"local"` (default): runs free local commands only (`lint`, `check`, `snapshot`, `measure`, `capture`, `preview`, `open`, `catch-up`, `render`, `timeline`, `audio`, `beats`, `normalize-audio`, `doctor`).
+ * - `"heygen"`: additionally enables HeyGen-connected commands (`auth`, `cloud`, `share`, `media-use`, `templates`, `reverse`).
  */
 export function assertHyperFramesCommandAllowed(
   subcommand: string,
@@ -239,6 +242,8 @@ export interface OssCheckOptions {
   samples?: number;
   safeZone?: "tiktok" | "reels" | "shorts" | "standard" | "off";
   noCache?: boolean;
+  snapshots?: boolean;
+  craft?: boolean;
   timeoutMs?: number;
   noBrowserGpu?: boolean;
 }
@@ -256,6 +261,7 @@ export interface OssRenderOptions {
   fps?: number;
   quality?: "draft" | "looks" | "delivery" | "standard" | "high";
   workers?: number;
+  gpu?: boolean;
   noBrowserGpu?: boolean;
   strict?: boolean;
   timeoutMs?: number;
@@ -589,7 +595,9 @@ export function createHyperFramesRunner(config: StudioConfig): HyperFramesRunner
     async check(projectDir: string, opts: OssCheckOptions = {}): Promise<HyperFramesCheckResult> {
       const absDir = resolve(projectDir);
       const args = [absDir, "--json"];
-      if (opts.noCache !== false) args.push("--no-cache");
+      if (opts.noCache === true) args.push("--no-cache");
+      if (opts.snapshots === true) args.push("--snapshots");
+      if (opts.craft === false) args.push("--no-craft");
       if (opts.samples !== undefined) args.push("--samples", String(opts.samples));
       if (opts.safeZone !== undefined) args.push("--safe-zone", opts.safeZone);
       if (opts.noBrowserGpu) args.push("--no-browser-gpu");
@@ -660,6 +668,7 @@ export function createHyperFramesRunner(config: StudioConfig): HyperFramesRunner
       if (opts.fps !== undefined) args.push("--fps", String(opts.fps));
       if (opts.quality !== undefined) args.push("--quality", opts.quality);
       if (opts.workers !== undefined) args.push("--workers", String(opts.workers));
+      if (opts.gpu === true) args.push("--gpu");
       if (opts.noBrowserGpu) args.push("--no-browser-gpu");
       if (opts.strict) args.push("--strict");
 

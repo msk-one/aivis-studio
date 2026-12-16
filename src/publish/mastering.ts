@@ -23,10 +23,19 @@ export interface MasteringOptions {
   targetTp?: number;
   targetLra?: number;
   preferNvenc?: boolean;
+  streamCopyVideo?: boolean;
   audioBitrateKbps?: number;
   ffmpegBin?: string;
   ffprobeBin?: string;
 }
+
+type ActiveVideoEncoder = "copy" | "h264_nvenc" | "libx264";
+
+const STREAM_COPY_COMPATIBLE_PIX_FMTS = new Set([
+  "yuv420p",
+  "yuvj420p",
+  "nv12",
+]);
 
 let cachedNvencAvailable: boolean | null = null;
 
@@ -102,7 +111,7 @@ export async function detectPreferredVideoEncoder(
       return "libx264";
     }
 
-    // Probe real hardware initialization on a tiny 1-frame lavfi source
+    // Probe real hardware initialization on a tiny 1-frame lavfi source (>= 145x49 for NVENC)
     await runExec(ffmpegBin, [
       "-hide_banner",
       "-loglevel",
@@ -110,7 +119,7 @@ export async function detectPreferredVideoEncoder(
       "-f",
       "lavfi",
       "-i",
-      "color=c=black:s=128x128:d=0.1",
+      "color=c=black:s=256x256:d=0.1",
       "-frames:v",
       "1",
       "-c:v",
@@ -152,7 +161,40 @@ async function probeHasAudioStream(
   return Array.isArray(parsed.streams) && parsed.streams.length > 0;
 }
 
-function buildVideoEncodeArgs(encoder: "h264_nvenc" | "libx264"): string[] {
+async function probeVideoStreamCodec(
+  inputPath: string,
+  ffprobeBin = "ffprobe",
+): Promise<{ codecName: string | null; pixFmt: string | null }> {
+  try {
+    const { stdout } = await runExec(ffprobeBin, [
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_entries",
+      "stream=codec_name,pix_fmt",
+      "-of",
+      "json",
+      inputPath,
+    ]);
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{ codec_name?: string; pix_fmt?: string }>;
+    };
+    const stream = parsed.streams?.[0];
+    return {
+      codecName:
+        typeof stream?.codec_name === "string" ? stream.codec_name.toLowerCase() : null,
+      pixFmt: typeof stream?.pix_fmt === "string" ? stream.pix_fmt.toLowerCase() : null,
+    };
+  } catch {
+    return { codecName: null, pixFmt: null };
+  }
+}
+
+function buildVideoEncodeArgs(encoder: ActiveVideoEncoder): string[] {
+  if (encoder === "copy") {
+    return ["-c:v", "copy", "-movflags", "+faststart"];
+  }
   if (encoder === "h264_nvenc") {
     return [
       "-c:v",
@@ -209,10 +251,20 @@ export async function masterVideoWithLoudnorm(
   await mkdir(path.dirname(outputMp4Path), { recursive: true });
 
   const hasAudio = await probeHasAudioStream(inputMp4Path, ffprobeBin);
-  let encoder = await detectPreferredVideoEncoder(
-    ffmpegBin,
-    opts.preferNvenc !== false,
-  );
+  let canStreamCopy = false;
+  if (opts.streamCopyVideo === true) {
+    const videoProbe = await probeVideoStreamCodec(inputMp4Path, ffprobeBin);
+    if (
+      videoProbe.codecName === "h264" &&
+      (videoProbe.pixFmt === null || STREAM_COPY_COMPATIBLE_PIX_FMTS.has(videoProbe.pixFmt))
+    ) {
+      canStreamCopy = true;
+    }
+  }
+
+  let encoder: ActiveVideoEncoder = canStreamCopy
+    ? "copy"
+    : await detectPreferredVideoEncoder(ffmpegBin, opts.preferNvenc !== false);
 
   let pass1Measurements: LoudnormMeasurements | null = null;
   let audioFilterArg: string | null = null;
@@ -264,7 +316,7 @@ export async function masterVideoWithLoudnorm(
     }
   }
 
-  const buildPass2Args = (enc: "h264_nvenc" | "libx264"): string[] => {
+  const buildPass2Args = (enc: ActiveVideoEncoder): string[] => {
     const args: string[] = [
       "-hide_banner",
       "-nostats",
@@ -300,7 +352,23 @@ export async function masterVideoWithLoudnorm(
     const res = await runExec(ffmpegBin, buildPass2Args(encoder));
     pass2Stderr = res.stderr;
   } catch (err) {
-    if (encoder === "h264_nvenc") {
+    if (encoder === "copy") {
+      // Automatic fallback to H.264 re-encode if stream-copy fails
+      encoder = await detectPreferredVideoEncoder(ffmpegBin, opts.preferNvenc !== false);
+      try {
+        const res = await runExec(ffmpegBin, buildPass2Args(encoder));
+        pass2Stderr = res.stderr;
+      } catch (reencodeErr) {
+        if (encoder === "h264_nvenc") {
+          cachedNvencAvailable = false;
+          encoder = "libx264";
+          const res = await runExec(ffmpegBin, buildPass2Args("libx264"));
+          pass2Stderr = res.stderr;
+        } else {
+          throw reencodeErr;
+        }
+      }
+    } else if (encoder === "h264_nvenc") {
       // Automatic fallback to libx264 if NVENC fails at runtime
       cachedNvencAvailable = false;
       encoder = "libx264";

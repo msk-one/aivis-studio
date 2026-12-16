@@ -62,6 +62,10 @@ export interface GenerateThumbnailsInput {
   outputDir: string;
   config: StudioConfig;
   compiledProjects?: DualCompiledProjects;
+  renderedVideos?: {
+    final9x16Path?: string;
+    final16x9Path?: string;
+  };
   runner?: HyperFramesRunner;
   client?: GraphicsClientLike;
 }
@@ -273,6 +277,49 @@ export async function renderFallbackThumbnailPoster(input: {
 }
 
 /**
+ * Extract the styled hook-frame PNG (`t = 0.6s`) directly from an already-rendered MP4
+ * via FFmpeg (~0.2s, zero Chrome launch) and normalize to exact `1080x1920` or `1920x1080` PNG.
+ */
+async function extractRenderedVideoThumbnail(input: {
+  videoPath: string;
+  totalDurationSec: number;
+  aspectRatio: "9:16" | "16:9";
+  outputPngPath: string;
+}): Promise<string | null> {
+  const { videoPath, totalDurationSec, aspectRatio, outputPngPath } = input;
+  if (!videoPath || !existsSync(videoPath)) {
+    return null;
+  }
+
+  const targetW = aspectRatio === "9:16" ? 1080 : 1920;
+  const targetH = aspectRatio === "9:16" ? 1920 : 1080;
+  const hookTimeSec =
+    totalDurationSec > 0.7 ? 0.6 : Math.max(0, Math.min(0.6, totalDurationSec * 0.5));
+
+  try {
+    mkdirSync(path.dirname(outputPngPath), { recursive: true });
+    await runFfmpeg(
+      [
+        "-y",
+        "-ss",
+        hookTimeSec.toFixed(3),
+        "-i",
+        videoPath,
+        "-frames:v",
+        "1",
+        "-vf",
+        `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`,
+        outputPngPath,
+      ],
+      30_000,
+    );
+    return existsSync(outputPngPath) ? outputPngPath : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Capture a real styled hook-frame PNG (`t = 0.6s`) directly from a compiled HyperFrames
  * composition via `runner.snapshot(...)` and normalize to exact `1080x1920` or `1920x1080` PNG.
  */
@@ -426,16 +473,28 @@ async function generateSingleNanoBananaThumbnail(input: {
  * Generate dual-format publish thumbnails (`thumb_9x16.png` and `thumb_16x9.png`):
  * - When `config.generativeGraphics && config.geminiApiKey`: attempts `gemini-nano-banana-3`
  *   seeded with the top clip's peak keyframe PNG, falling back cleanly on error.
- * - When `!config.generativeGraphics` (default) and `compiledProjects` + `runner` are provided:
- *   captures real `1080x1920` and `1920x1080` hook-frame PNGs (`t = 0.6s`) directly from the
- *   compiled HyperFrames compositions via `runner.snapshot(...)` (including styled title overlays).
+ * - When `!config.generativeGraphics` (default) and `renderedVideos` exist on disk:
+ *   extracts the `t = 0.6s` styled hook-frame PNG directly from each rendered MP4 via FFmpeg
+ *   (~0.2s, zero Chrome launch).
+ * - Otherwise, when `compiledProjects` + `runner` are provided: captures real `1080x1920` and
+ *   `1920x1080` hook-frame PNGs (`t = 0.6s`) directly from the compiled HyperFrames compositions
+ *   via `runner.snapshot(...)` (including styled title overlays).
  * - Always falls back to crisp FFmpeg frame posters if snapshot/generative capture isn't available or fails.
  */
 export async function generateThumbnails(
   input: GenerateThumbnailsInput,
 ): Promise<{ thumb9x16Path: string; thumb16x9Path: string }> {
-  const { blueprint, solvedScenes, copy, outputDir, config, compiledProjects, runner, client } =
-    input;
+  const {
+    blueprint,
+    solvedScenes,
+    copy,
+    outputDir,
+    config,
+    compiledProjects,
+    renderedVideos,
+    runner,
+    client,
+  } = input;
   mkdirSync(outputDir, { recursive: true });
 
   const out9x16 = path.join(outputDir, "thumb_9x16.png");
@@ -491,7 +550,31 @@ export async function generateThumbnails(
       if (generated) return generated;
     }
 
-    // 2. Real HyperFrames composition hook-frame snapshot (`t = 0.6s`, styled title overlay included)
+    // 2. Fast FFmpeg hook-frame extraction directly from rendered MP4 (~0.2s, zero Chrome launch)
+    if (!config.generativeGraphics) {
+      const renderedPath =
+        aspectRatio === "9:16"
+          ? renderedVideos?.final9x16Path
+          : renderedVideos?.final16x9Path;
+      if (renderedPath && existsSync(renderedPath)) {
+        const totalDurationSec = compiledProjects
+          ? aspectRatio === "9:16"
+            ? compiledProjects.vertical.totalDurationSec
+            : compiledProjects.landscape.totalDurationSec
+          : solvedScenes.length > 0
+            ? Math.max(...solvedScenes.map((s) => s.timelineEndSec))
+            : blueprint.targetDurationSec;
+        const extracted = await extractRenderedVideoThumbnail({
+          videoPath: renderedPath,
+          totalDurationSec,
+          aspectRatio,
+          outputPngPath,
+        });
+        if (extracted) return extracted;
+      }
+    }
+
+    // 3. Real HyperFrames composition hook-frame snapshot (`t = 0.6s`, styled title overlay included)
     if (compiledProjects && runner) {
       const proj = aspectRatio === "9:16" ? compiledProjects.vertical : compiledProjects.landscape;
       const snapped = await captureHyperFramesThumbnail({
@@ -504,7 +587,7 @@ export async function generateThumbnails(
       if (snapped) return snapped;
     }
 
-    // 3. FFmpeg frame-poster fallback
+    // 4. FFmpeg frame-poster fallback
     const ref = await ensureRefFrame();
     return renderFallbackThumbnailPoster({
       referenceFramePath: ref,

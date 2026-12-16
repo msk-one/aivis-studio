@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
+import { selectVarietyBalancedClips } from "../aivis/variety.js";
 import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
@@ -189,9 +190,10 @@ export class CarbonStudioDirector implements StudioDirector {
   public async planEdit(input: DirectorPlanInput): Promise<EditBlueprint> {
     const uploadedFiles: CarbonUploadedFile[] = [];
     try {
-      const topClips = [...input.manifest.clips]
-        .sort((a, b) => a.rank - b.rank)
-        .slice(0, Math.max(1, input.maxClips));
+      const topClips = selectVarietyBalancedClips(
+        input.manifest.clips,
+        Math.max(1, input.maxClips),
+      );
       const topClipIds = new Set(topClips.map((c) => c.clip_id));
       const relevantPreps = input.clipPreps.filter((p) => topClipIds.has(p.clipId));
 

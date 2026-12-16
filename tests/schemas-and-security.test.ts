@@ -153,7 +153,7 @@ describe("Studio config loading & validation", () => {
     expect(cfg.ttsProvider).toBe("auto");
     expect(cfg.criticPassCompositeThreshold).toBe(82);
     expect(cfg.criticMinCriterionThreshold).toBe(75);
-    expect(cfg.maxRepairIterations).toBe(3);
+    expect(cfg.maxRepairIterations).toBe(1);
     expect(cfg.hyperframesCliBin.replace(/\\/g, "/")).toMatch(
       /submodules\/hyperframes\/packages\/cli\/bin\/hyperframes\.mjs$/,
     );

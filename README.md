@@ -16,12 +16,14 @@ AIVIS Studio is a CLI-first agentic gameplay editing & composition orchestrator 
 
 AIVIS Studio pairs fast CLI orchestration with the visual HyperFrames Desktop App and Browser Studio:
 
-1. **Plan & Compose from the CLI**:
-   Run `aivis-studio plan`, `compose`, or `produce` with your preferred Director (`gemini-4-carbon`, `gpt-6.3-astra`, or `claude-fable-5-2`) and voiceover provider (`ELEVENLABS_API_KEY`, HeyGen Starfish, or clip transcripts).
-2. **Refine Visually in HyperFrames**:
+1. **Research & Brand Setup *(optional)***:
+   Run `aivis-studio research --topic "<topic>"` to benchmark >250k-view YouTube long-form & Shorts hits (and optionally measure local reference videos with HyperFrames `reverse-any-video` via `--reference-video`), producing a reusable `--playbook`. Point `--style <path>` at a Brand Style Kit (e.g. a Claude Design export or `OB:MP` tokens/CSS/fonts/logo kit) and inspect it with `aivis-studio brand inspect --style <path>`.
+2. **Plan & Compose from the CLI**:
+   Run `aivis-studio plan`, `compose`, or `produce` with your preferred Director (`gemini-4-carbon`, `gpt-6.3-astra`, or `claude-fable-5-2`) and voiceover provider (`ELEVENLABS_API_KEY`, HeyGen Starfish, or clip transcripts). Stage 1 candidates are automatically ranked via **variety-balanced MMR selection** across creators, VODs, pacing curves, and hook tags, and feature/build callouts render cleanly as **top-right feature boxes** clear of left-side game UI.
+3. **Refine Visually in HyperFrames**:
    Open the generated multi-track `projects/9x16/` or `projects/16x9/` directly in the **HyperFrames Desktop App or Browser Studio** (`aivis-studio edit --run <dir>`) for visual timeline cuts, caption tweaks, variable edits, and final-cut polish.
-3. **Render, Master & Package**:
-   Run `aivis-studio render --run <dir>` — it automatically runs `catch-up` to honor your Studio edits, renders locally or on HyperFrames Cloud, masters audio to `-14 LUFS`, verifies the output, and emits `publish/`.
+4. **Render, Master & Package**:
+   Run `aivis-studio render --run <dir>` — it automatically runs `catch-up` to honor your Studio edits, renders locally (with NVENC GPU acceleration when available) or on HyperFrames Cloud, masters audio to `-14 LUFS` (lossless video stream-copy), emits **format-aware subtitles** (lower-third themed burn-in for `9:16`, clean frame + `.srt`/`.vtt` sidecars for `16:9`), verifies the output, and emits `publish/`.
 
 ```mermaid
 flowchart LR
@@ -55,7 +57,14 @@ Configure voiceover narration with `--tts-provider` or `TTS_PROVIDER`:
 - `heygen` — HeyGen Starfish voices via HyperFrames (`HYPERFRAMES_MODE=heygen`, optional `HEYGEN_VOICE_ID`).
 - `none` — disables AI narration and uses gameplay audio plus clip transcripts.
 
-Pass `--bgm-file <path>` (or `BGM_FILE`) to mix a local background music track, and `--generative-graphics` (opt-in) if you want generative badges and thumbnails via Nano Banana 3 instead of composition frame captures.
+Pass `--bgm-file <path>` (or `BGM_FILE`) to mix a local background music track, `--style <path>` to lock a Brand Style Kit (e.g. Claude Design / `OB:MP` tokens, fonts, CSS, and logo), `--playbook <path>` to steer pacing/hooks from a viral topic playbook, and `--generative-graphics` (opt-in) if you want generative badges and thumbnails via Nano Banana 3 instead of fast hook-frame captures.
+
+### Brand Style Kits, Viral Playbooks & Format-Aware Subtitles
+
+- **Brand Style Kits (`--style <path>`)**: Load any brand directory or token/CSS/JSON file (including Claude Design exports and `OB:MP` kits) to lock colors, local fonts, corner watermarks, and card styling into both the Director blueprint and compiled HyperFrames CSS. Verify parsed tokens anytime with `aivis-studio brand inspect --style <path>`.
+- **Viral Topic Research (`aivis-studio research`)**: Discovers `>= 250,000`-view YouTube long-form & Shorts benchmarks across 4 topic facets, optionally runs HyperFrames `reverse-any-video` local measurements (`measure probe/cuts/events/look`) on `--reference-video` files, and synthesizes `playbook.json` + `PLAYBOOK.md` to feed into `--playbook <path>`.
+- **Variety-Balanced Clip Selection & Top-Right Feature Boxes**: Anchors Scene 0 on the highest-scoring hook and picks subsequent candidates via Maximal Marginal Relevance (MMR) across creators, VODs, pacing curves, and tags. Feature/build callouts use `kind: "feature_box"` at `position: "top_right"` so left-side game UI stays unobstructed.
+- **Format-Aware Subtitles**: `9:16` vertical renders lower-third themed burned-in captions by default (disable with `--no-burn-captions-9x16`); `16:9` landscape keeps frames clean by default (opt in with `--burn-captions-16x9`) and always exports `publish/subtitles.srt`, `publish/subtitles_16x9.srt`, `publish/subtitles_9x16.srt`, and `publish/subtitles.vtt` for YouTube/Reddit closed captions.
 
 ---
 
@@ -140,9 +149,11 @@ npx aivis-studio render --run ./runs/demo-run
 | `aivis-studio critique` | Run HyperFrames `lint`, `check`, `snapshot`, visual rubric scoring, and automated repair loop | `--run <dir>`, `--director-model <id>`, `--max-repairs <n>` |
 | `aivis-studio share` | Publish a shareable HyperFrames review link (requires `--hf-mode heygen`) | `--run <dir>`, `--format <9x16\|16x9>`, `--hf-mode heygen` |
 | `aivis-studio preview` | Launch HyperFrames Browser Studio live preview directly | `--run <dir>`, `--format <9x16\|16x9>` |
-| `aivis-studio render` | Sync Studio edits (`catch-up`), render (`local` or `cloud`), apply `-14 LUFS` mastering, verify, and emit `publish/` | `--run <dir>`, `--director-model <id>`, `--render-target <local\|cloud>`, `--no-nvenc`, `--generative-graphics` |
+| `aivis-studio render` | Sync Studio edits (`catch-up`), render (`local` or `cloud`), apply `-14 LUFS` mastering, emit `.srt`/`.vtt` subtitles, verify, and emit `publish/` | `--run <dir>`, `--director-model <id>`, `--render-target <local\|cloud>`, `--no-nvenc`, `--generative-graphics` |
+| `aivis-studio research` | Discover >250k-view YouTube benchmarks, optionally measure local reference videos (`reverse-any-video`), and synthesize `playbook.json` + `PLAYBOOK.md` | `--topic <topic>`, `--min-views <n>`, `--director-model <id>`, `--reference-video <path>` (repeatable), `--output <dir>` |
+| `aivis-studio brand inspect` | Parse and summarize a Brand Style Kit (`--style`) before planning or composing | `--style <path>`, `--json` |
 
-Shared flags accepted globally or per command: `--hf-mode <local|heygen>`, `--hf-credit-limit <n>`, `--tts-provider <auto|elevenlabs|heygen|none>`, `--bgm-file <path>`, `--generative-graphics`.
+Shared flags accepted globally or per command: `--hf-mode <local|heygen>`, `--hf-credit-limit <n>`, `--tts-provider <auto|elevenlabs|heygen|none>`, `--bgm-file <path>`, `--style <path>`, `--playbook <path>`, `--burn-captions-16x9`, `--no-burn-captions-9x16`, `--generative-graphics`.
 
 ---
 
@@ -177,6 +188,10 @@ runs/<run-id>/
     ├── final_16x9.mp4         # -14 LUFS mastered landscape cut (1920x1080)
     ├── thumb_9x16.png
     ├── thumb_16x9.png
+    ├── subtitles.srt          # Standard closed-caption sidecar
+    ├── subtitles_16x9.srt     # Landscape 16:9 YouTube/Reddit caption sidecar
+    ├── subtitles_9x16.srt     # Vertical 9:16 caption sidecar
+    ├── subtitles.vtt          # WebVTT caption sidecar
     ├── PUBLISH.md             # Titles, descriptions, chapters, hashtags & QA table
     ├── publish_metadata.json
     └── qa_certificate.json    # Complete QA metrics & hyperframesMode

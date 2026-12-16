@@ -4,6 +4,11 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { resolveStage1Bundle } from "./aivis/bridge.js";
+import { selectVarietyBalancedClips } from "./aivis/variety.js";
+import {
+  applyBrandKitToBlueprint,
+  loadBrandStyleKit,
+} from "./brand/index.js";
 import {
   compileDualHyperFramesProjects,
   type FormatVisualTweaks,
@@ -44,7 +49,9 @@ import {
   detectPreferredVideoEncoder,
   masterVideoWithLoudnorm,
   verifyRenderedVideo,
+  writeSubtitleSidecars,
 } from "./publish/index.js";
+import { loadViralPlaybook } from "./research/index.js";
 import {
   createTikTokStyleCaptions,
   solveTimeline,
@@ -54,8 +61,10 @@ import {
   redactSecrets,
   stripHeygenEnv,
 } from "./security.js";
+import type { GeneratePublishCopyInput } from "./directors/types.js";
 import type {
   AspectFormat,
+  BrandStyleKit,
   CriticEvaluation,
   DirectorModelId,
   DualCompiledProjects,
@@ -71,6 +80,7 @@ import type {
   StudioConfig,
   StudioDirector,
   SynthesizedMediaBundle,
+  TopicViralPlaybook,
   TtsProviderId,
 } from "./types/core.js";
 
@@ -97,6 +107,10 @@ export interface StudioRuntimeOverrides {
   ttsProvider?: TtsProviderId;
   bgmFilePath?: string;
   generativeGraphics?: boolean;
+  brandStylePath?: string;
+  viralPlaybookPath?: string;
+  burnCaptions9x16?: boolean;
+  burnCaptions16x9?: boolean;
 }
 
 export interface PersistedRunState {
@@ -109,6 +123,10 @@ export interface PersistedRunState {
   fps: 30 | 60;
   blueprintPath: string;
   edlPath: string;
+  brandStylePath?: string;
+  viralPlaybookPath?: string;
+  burnCaptions9x16?: boolean;
+  burnCaptions16x9?: boolean;
   media?: SynthesizedMediaBundle;
   projects?: DualCompiledProjects;
   visualTweaks?: Partial<Record<AspectFormat, FormatVisualTweaks>>;
@@ -331,6 +349,10 @@ function runtimeOverridesFrom(
     ttsProvider: opts.ttsProvider,
     bgmFilePath: opts.bgmFilePath,
     generativeGraphics: opts.generativeGraphics,
+    brandStylePath: opts.brandStylePath,
+    viralPlaybookPath: opts.viralPlaybookPath,
+    burnCaptions9x16: opts.burnCaptions9x16,
+    burnCaptions16x9: opts.burnCaptions16x9,
   };
 }
 
@@ -714,16 +736,28 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
     config: effectiveConfig,
   });
 
-  const maxClips = Math.max(1, options.maxClips ?? 6);
-  const topClipIds = [...bundle.manifest.clips]
-    .sort((a, b) => a.rank - b.rank)
-    .slice(0, Math.max(maxClips, 8))
-    .map((c) => c.clip_id);
+  const maxClips = Math.max(1, options.maxClips ?? 8);
+  const topClipIds = selectVarietyBalancedClips(
+    bundle.manifest.clips,
+    Math.max(maxClips, 8),
+  ).map((c) => c.clip_id);
 
   options.onProgress?.(
-    `Media Prep: probing ${topClipIds.length} clips, generating 5-frame filmstrips & RMS envelopes...`,
+    `Media Prep: probing ${topClipIds.length} variety-balanced clips, generating 5-frame filmstrips & RMS envelopes...`,
   );
   const clipPreps = await prepareClipMediaPreps(bundle, runDir, topClipIds);
+
+  let brandKit: BrandStyleKit | undefined;
+  if (effectiveConfig.brandStylePath) {
+    options.onProgress?.(`Brand Style Kit: loading ${effectiveConfig.brandStylePath}...`);
+    brandKit = await loadBrandStyleKit(effectiveConfig.brandStylePath);
+  }
+
+  let viralPlaybook: TopicViralPlaybook | undefined;
+  if (effectiveConfig.viralPlaybookPath) {
+    options.onProgress?.(`Viral Playbook: loading ${effectiveConfig.viralPlaybookPath}...`);
+    viralPlaybook = await loadViralPlaybook(effectiveConfig.viralPlaybookPath);
+  }
 
   const director = options.director ?? createStudioDirector(effectiveConfig);
   const fps: 30 | 60 = options.fps ?? effectiveConfig.defaultFps;
@@ -732,7 +766,7 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
   options.onProgress?.(
     `Director (${director.modelId}): planning narrative arc, scenes, voiceover, and overlays...`,
   );
-  const blueprint = await director.planEdit({
+  let blueprint = await director.planEdit({
     scenarioPrompt: options.scenarioPrompt,
     manifest: bundle.manifest,
     resolvedClipPaths: bundle.resolvedClipPaths,
@@ -741,7 +775,13 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
     targetDurationSec,
     fps,
     workDir: runDir,
+    ...(brandKit ? { brandKit } : {}),
+    ...(viralPlaybook ? { viralPlaybook } : {}),
   });
+
+  if (brandKit) {
+    blueprint = applyBrandKitToBlueprint(blueprint, brandKit);
+  }
 
   const timeline = solveTimeline(blueprint, bundle);
   const captionPages9x16 = createTikTokStyleCaptions([], {
@@ -817,6 +857,14 @@ export async function runPlan(options: PlanOptions): Promise<PlanResult> {
     fps,
     blueprintPath,
     edlPath,
+    ...(effectiveConfig.brandStylePath
+      ? { brandStylePath: path.resolve(effectiveConfig.brandStylePath) }
+      : {}),
+    ...(effectiveConfig.viralPlaybookPath
+      ? { viralPlaybookPath: path.resolve(effectiveConfig.viralPlaybookPath) }
+      : {}),
+    burnCaptions9x16: effectiveConfig.burnCaptions9x16,
+    burnCaptions16x9: effectiveConfig.burnCaptions16x9,
   };
   await saveRunState(runDir, state);
 
@@ -845,10 +893,23 @@ export async function runCompose(
   const config = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
+    brandStylePath: state.brandStylePath,
+    viralPlaybookPath: state.viralPlaybookPath,
+    burnCaptions9x16: state.burnCaptions9x16,
+    burnCaptions16x9: state.burnCaptions16x9,
     ...runtimeOverridesFrom(options),
   });
 
-  const blueprint = await loadBlueprintFromRun(runDir, state);
+  let brandKit: BrandStyleKit | undefined;
+  if (config.brandStylePath) {
+    options.onProgress?.(`Brand Style Kit: loading ${config.brandStylePath}...`);
+    brandKit = await loadBrandStyleKit(config.brandStylePath);
+  }
+
+  let blueprint = await loadBlueprintFromRun(runDir, state);
+  if (brandKit) {
+    blueprint = applyBrandKitToBlueprint(blueprint, brandKit);
+  }
   const bundle = await resolveStage1Bundle({
     manifestPath: state.manifestPath,
     workDir: runDir,
@@ -882,8 +943,17 @@ export async function runCompose(
     runDir,
     config,
     visualTweaks: state.visualTweaks,
+    ...(brandKit ? { brandKit } : {}),
   });
 
+  if (config.brandStylePath) {
+    state.brandStylePath = path.resolve(config.brandStylePath);
+  }
+  if (config.viralPlaybookPath) {
+    state.viralPlaybookPath = path.resolve(config.viralPlaybookPath);
+  }
+  state.burnCaptions9x16 = config.burnCaptions9x16;
+  state.burnCaptions16x9 = config.burnCaptions16x9;
   state.media = media;
   state.projects = projects;
   await saveRunState(runDir, state);
@@ -917,8 +987,17 @@ export async function runCritique(
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
     maxRepairIterations: options.maxRepairIterations,
+    brandStylePath: state.brandStylePath,
+    viralPlaybookPath: state.viralPlaybookPath,
+    burnCaptions9x16: state.burnCaptions9x16,
+    burnCaptions16x9: state.burnCaptions16x9,
     ...runtimeOverridesFrom(options),
   });
+
+  let brandKit: BrandStyleKit | undefined;
+  if (config.brandStylePath) {
+    brandKit = await loadBrandStyleKit(config.brandStylePath);
+  }
 
   const blueprint = await loadBlueprintFromRun(runDir, state);
   const bundle = await resolveStage1Bundle({
@@ -941,18 +1020,22 @@ export async function runCritique(
     decisionClient: options.decisionClient,
     onProgress: options.onProgress,
     recompile: async (updatedBlueprint, _iteration, visualTweaks) => {
+      const effectiveBlueprint = brandKit
+        ? applyBrandKitToBlueprint(updatedBlueprint, brandKit)
+        : updatedBlueprint;
       await writeFile(
         state.blueprintPath,
-        `${JSON.stringify(updatedBlueprint, null, 2)}\n`,
+        `${JSON.stringify(effectiveBlueprint, null, 2)}\n`,
         "utf8",
       );
       return compileDualHyperFramesProjects({
-        blueprint: updatedBlueprint,
+        blueprint: effectiveBlueprint,
         bundle,
         media,
         runDir,
         config,
         visualTweaks,
+        ...(brandKit ? { brandKit } : {}),
       });
     },
   });
@@ -1277,6 +1360,10 @@ export async function runRender(
   const effectiveConfig = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
+    brandStylePath: state.brandStylePath,
+    viralPlaybookPath: state.viralPlaybookPath,
+    burnCaptions9x16: state.burnCaptions9x16,
+    burnCaptions16x9: state.burnCaptions16x9,
     ...runtimeOverridesFrom(options),
   });
 
@@ -1356,28 +1443,39 @@ export async function runRender(
       quality: "delivery",
     });
   } else {
-    options.onProgress?.("Render (local): rendering 9x16 vertical HyperFrames project...");
+    const preferredEnc = await detectPreferredVideoEncoder("ffmpeg", !options.noNvenc);
+    const useGpu = preferredEnc === "h264_nvenc";
+
+    options.onProgress?.(
+      `Render (local${useGpu ? ", NVENC GPU" : ""}): rendering 9x16 vertical HyperFrames project...`,
+    );
     await hfRunner.render(projects.vertical.projectDir, {
       outputPath: raw9x16Path,
       fps: projects.vertical.fps,
-      quality: "delivery",
+      quality: "looks",
+      gpu: useGpu,
     });
 
-    options.onProgress?.("Render (local): rendering 16x9 landscape HyperFrames project...");
+    options.onProgress?.(
+      `Render (local${useGpu ? ", NVENC GPU" : ""}): rendering 16x9 landscape HyperFrames project...`,
+    );
     await hfRunner.render(projects.landscape.projectDir, {
       outputPath: raw16x9Path,
       fps: projects.landscape.fps,
-      quality: "delivery",
+      quality: "looks",
+      gpu: useGpu,
     });
   }
 
-  options.onProgress?.("Mastering: applying 2-pass EBU R128 -14 LUFS loudness normalization...");
+  options.onProgress?.("Mastering: applying 2-pass EBU R128 -14 LUFS loudness normalization (stream-copy video)...");
   const [mastering9x16, mastering16x9] = await Promise.all([
     masterVideoWithLoudnorm(raw9x16Path, final9x16Path, {
       preferNvenc: !options.noNvenc,
+      streamCopyVideo: true,
     }),
     masterVideoWithLoudnorm(raw16x9Path, final16x9Path, {
       preferNvenc: !options.noNvenc,
+      streamCopyVideo: true,
     }),
   ]);
 
@@ -1397,24 +1495,36 @@ export async function runRender(
     }),
   ]);
 
+  let viralPlaybook: TopicViralPlaybook | undefined;
+  if (effectiveConfig.viralPlaybookPath) {
+    try {
+      viralPlaybook = await loadViralPlaybook(effectiveConfig.viralPlaybookPath);
+    } catch {
+      // Best-effort playbook load for publish copy
+    }
+  }
+
   let copy: PublishCopy;
   try {
     const director = options.director ?? createStudioDirector(effectiveConfig);
     options.onProgress?.(
       `Publish Copy (${director.modelId}): drafting YouTube, Shorts, TikTok & chapter metadata...`,
     );
-    copy = await director.generatePublishCopy({
+    const copyInput: GeneratePublishCopyInput = {
       blueprint,
       manifest: bundle.manifest,
-    });
+      ...(viralPlaybook ? { viralPlaybook } : {}),
+    };
+    copy = await director.generatePublishCopy(copyInput);
   } catch {
     copy = buildFallbackPublishCopy(blueprint, projects);
   }
 
-  options.onProgress?.("Thumbnails: capturing 9x16 & 16x9 publish thumbnails...");
+  options.onProgress?.("Thumbnails: extracting 9x16 & 16x9 hook frames from rendered masters...");
   const thumbnailInput: Parameters<typeof generateThumbnails>[0] & {
     compiledProjects?: DualCompiledProjects;
     runner?: HyperFramesRunner;
+    renderedVideos?: { final9x16Path?: string; final16x9Path?: string };
   } = {
     blueprint,
     solvedScenes: projects.landscape.solvedScenes,
@@ -1424,8 +1534,21 @@ export async function runRender(
     client: options.mediaClients?.graphics,
     compiledProjects: projects,
     runner: hfRunner,
+    renderedVideos: {
+      final9x16Path,
+      final16x9Path,
+    },
   };
   const { thumb9x16Path, thumb16x9Path } = await generateThumbnails(thumbnailInput);
+
+  options.onProgress?.("Subtitles: emitting .srt and .vtt closed-caption sidecars...");
+  const subtitles = await writeSubtitleSidecars({
+    publishDir,
+    words: state.media?.allWordsTimeline ?? [],
+    captionPages9x16: projects.vertical.captionPages,
+    captionPages16x9: projects.landscape.captionPages,
+    maxDurationSec: Math.max(expected9x16DurationSec, expected16x9DurationSec),
+  });
 
   options.onProgress?.("Publish Bundle: writing PUBLISH.md, publish_metadata.json & qa_certificate.json...");
   const artifacts = await assemblePublishBundle({
@@ -1434,6 +1557,7 @@ export async function runRender(
     blueprint,
     copy,
     hyperframesMode: effectiveConfig.hyperframesMode,
+    subtitles,
     vertical: {
       finalVideoPath: final9x16Path,
       thumbnailPath: thumb9x16Path,

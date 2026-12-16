@@ -314,13 +314,12 @@ describe("Critic Snapshot Plan, Rubric & Repair Loop", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("buildSnapshotTimestamps picks 6-8 sorted clamped critical timestamps including hook and climax peak", () => {
+  it("buildSnapshotTimestamps defaults to 4 sorted clamped critical timestamps (hook, mid-scene, climax peak, outro) and supports maxFrames", () => {
     const bp = makeMockBlueprint();
     const project = makeMockProject("9x16", tmpDir, bp);
     const ts = buildSnapshotTimestamps(project);
 
-    expect(ts.length).toBeGreaterThanOrEqual(6);
-    expect(ts.length).toBeLessThanOrEqual(8);
+    expect(ts).toHaveLength(4);
     // Clamped inside [0.25, totalDurationSec - 0.25]
     for (const t of ts) {
       expect(t).toBeGreaterThanOrEqual(0.25);
@@ -330,9 +329,18 @@ describe("Critic Snapshot Plan, Rubric & Repair Loop", () => {
     for (let i = 1; i < ts.length; i++) {
       expect(ts[i]!).toBeGreaterThan(ts[i - 1]!);
     }
-    // Includes hook (0.5s) and climax scene masterPeakSec (11.6s)
-    expect(ts).toContain(0.5);
+    // Includes hook (0.6s) and climax scene masterPeakSec (11.6s)
+    expect(ts).toContain(0.6);
     expect(ts).toContain(11.6);
+
+    // Explicitly requesting more frames expands cleanly while keeping bounds and ordering
+    const expanded = buildSnapshotTimestamps(project, { maxFrames: 6 });
+    expect(expanded).toHaveLength(6);
+    expect(expanded).toContain(0.6);
+    expect(expanded).toContain(11.6);
+    for (let i = 1; i < expanded.length; i++) {
+      expect(expanded[i]!).toBeGreaterThan(expanded[i - 1]!);
+    }
   });
 
   it("evaluateSnapshotsWithDecision1 maps 6 calibrated score questions and enforces both composite and per-criterion thresholds", async () => {
@@ -535,23 +543,32 @@ describe("Critic Snapshot Plan, Rubric & Repair Loop", () => {
       })),
     };
 
-    let decisionCalls = 0;
+    let verticalDecisionCalls = 0;
     const mockClient: DecisionClientLike = {
       decisions: {
-        create: vi.fn().mockImplementation(async () => {
-          decisionCalls += 1;
-          // Call 1 (iter-0 9x16) fails safe_zone_compliance; calls 2,3,4 pass
-          if (decisionCalls === 1) {
-            return {
-              answers: {
-                hook_visual_impact: makeScoreAnswer(3.5),
-                typography_legibility_and_contrast: makeScoreAnswer(3.4),
-                safe_zone_compliance: makeScoreAnswer(2.2),
-                focal_framing_accuracy: makeScoreAnswer(3.5),
-                visual_aesthetic_cohesion: makeScoreAnswer(3.4),
-                artifact_and_clipping_free: makeScoreAnswer(3.6),
-              },
-            };
+        create: vi.fn().mockImplementation(async (params: { input?: unknown }) => {
+          const firstBlock = Array.isArray(params?.input) ? params.input[0] : null;
+          const isVertical =
+            typeof firstBlock === "object" &&
+            firstBlock !== null &&
+            "text" in firstBlock &&
+            typeof (firstBlock as { text?: unknown }).text === "string" &&
+            (firstBlock as { text: string }).text.includes("Format: 9x16");
+          // First 9x16 call (iter-0) fails safe_zone_compliance; 16x9 and patched 9x16 pass
+          if (isVertical) {
+            verticalDecisionCalls += 1;
+            if (verticalDecisionCalls === 1) {
+              return {
+                answers: {
+                  hook_visual_impact: makeScoreAnswer(3.5),
+                  typography_legibility_and_contrast: makeScoreAnswer(3.4),
+                  safe_zone_compliance: makeScoreAnswer(2.2),
+                  focal_framing_accuracy: makeScoreAnswer(3.5),
+                  visual_aesthetic_cohesion: makeScoreAnswer(3.4),
+                  artifact_and_clipping_free: makeScoreAnswer(3.6),
+                },
+              };
+            }
           }
           return {
             answers: {
@@ -607,10 +624,17 @@ describe("Critic Snapshot Plan, Rubric & Repair Loop", () => {
     expect(director.diagnoseAndPatch).toHaveBeenCalledTimes(1);
     expect(applyPatchSpy).toHaveBeenCalledTimes(1);
     expect(recompileSpy).toHaveBeenCalledTimes(1);
+    // 16x9 passed on iter-0 so iter-1 only re-evaluated 9x16 (3 total evaluations, not 4)
+    expect(ossRunner.lint).toHaveBeenCalledTimes(3);
+    expect(ossRunner.check).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ safeZone: "standard", samples: 5 }),
+    );
     expect(result.vertical.repairHistory).toHaveLength(2);
     expect(result.vertical.repairHistory[0]?.passed).toBe(false);
     expect(result.vertical.repairHistory[0]?.patchApplied?.rationale).toBe(patch.rationale);
     expect(result.vertical.repairHistory[1]?.passed).toBe(true);
+    expect(result.landscape.repairHistory).toHaveLength(1);
     expect(result.landscape.repairHistory[0]?.passed).toBe(true);
   });
 });
@@ -848,5 +872,38 @@ describe("Real FFmpeg 2-Pass -14 LUFS Mastering, Post-Verify & Publish Bundle", 
     const qaCert = JSON.parse(await readFile(artifacts.qaCertificatePath, "utf8"));
     expect(qaCert.hyperframesMode).toBe("local");
     expect(qaCert.overallPassed).toBe(true);
+  });
+
+  it("masters synthetic MP4 with streamCopyVideo=true using -c:v copy, normalizes audio to ~-14 LUFS, and passes verifyRenderedVideo", async () => {
+    const masteredCopyPath = path.join(tmpDir, "mastered_16x9_copy.mp4");
+    const metrics = await masterVideoWithLoudnorm(rawVideoPath, masteredCopyPath, {
+      streamCopyVideo: true,
+      preferNvenc: false,
+    });
+
+    expect(existsSync(masteredCopyPath)).toBe(true);
+    expect(metrics.videoCodec).toBe("h264");
+    expect(metrics.audioCodec).toBe("aac");
+    expect(metrics.encoderUsed).toBe("copy");
+    expect(metrics.inputIntegratedLufs).toBeLessThan(-20);
+    expect(metrics.outputIntegratedLufs).toBeGreaterThanOrEqual(-16.5);
+    expect(metrics.outputIntegratedLufs).toBeLessThanOrEqual(-12.0);
+
+    const report = await verifyRenderedVideo(masteredCopyPath, {
+      format: "16x9",
+      width: 640,
+      height: 360,
+      minDurationSec: 3.5,
+    });
+
+    expect(report.passed).toBe(true);
+    expect(report.issues).toEqual([]);
+    expect(report.width).toBe(640);
+    expect(report.height).toBe(360);
+    expect(report.hasVideoStream).toBe(true);
+    expect(report.hasAudioStream).toBe(true);
+    expect(report.blackFrameRatio).toBeLessThan(0.08);
+    expect(report.measuredIntegratedLufs).toBeGreaterThanOrEqual(-16.5);
+    expect(report.measuredIntegratedLufs).toBeLessThanOrEqual(-12.0);
   });
 });

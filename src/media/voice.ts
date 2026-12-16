@@ -801,12 +801,17 @@ export async function synthesizeAllVoiceSegments(
   }
 
   mkdirSync(outputDir, { recursive: true });
-  const clips: SynthesizedVoiceClip[] = [];
+  const nonEmptySegments = segments.filter((seg) => seg.text.trim().length > 0);
+  if (nonEmptySegments.length === 0) {
+    return [];
+  }
 
-  for (const seg of segments) {
+  const clips = new Array<SynthesizedVoiceClip>(nonEmptySegments.length);
+  const concurrency = Math.min(3, nonEmptySegments.length);
+  let nextIndex = 0;
+
+  const synthesizeSegment = async (seg: VoiceoverSegmentPlan): Promise<SynthesizedVoiceClip> => {
     const trimmed = seg.text.trim();
-    if (!trimmed) continue;
-
     const safeId = sanitizeFilename(seg.id, "vo_segment");
     const outputWavPath = path.join(outputDir, `${safeId}.wav`);
 
@@ -830,7 +835,7 @@ export async function synthesizeAllVoiceSegments(
             execImpl,
           });
 
-    clips.push({
+    return {
       id: seg.id,
       sceneIndex: seg.sceneIndex,
       offsetInSceneSec: seg.offsetInSceneSec,
@@ -838,8 +843,17 @@ export async function synthesizeAllVoiceSegments(
       durationSec: synthesized.durationSec,
       text: seg.text,
       words: synthesized.words,
-    });
-  }
+    };
+  };
 
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= nonEmptySegments.length) break;
+      clips[idx] = await synthesizeSegment(nonEmptySegments[idx]!);
+    }
+  });
+
+  await Promise.all(workers);
   return clips;
 }

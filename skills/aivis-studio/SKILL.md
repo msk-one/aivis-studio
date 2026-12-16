@@ -34,6 +34,16 @@ Confirm:
   - `astra-6.3` (`gpt-6.3-astra`) — `OPENAI_API_KEY`
   - `fable-5.2` (`claude-fable-5-2`) — `ANTHROPIC_API_KEY`
 - **Voiceover (`--tts-provider`)**: `auto` | `elevenlabs` | `heygen` | `none`
+- **Brand Style Kit (`--style <path>`)**: Lock a Brand Style Kit (e.g. Claude Design / `OB:MP` tokens, CSS, local fonts, logo) into blueprint themes & compiled compositions. Validate first with `npx aivis-studio brand inspect --style <path>`.
+- **Viral Topic Playbook (`--playbook <path>`)**: Benchmark >250k-view YouTube long-form/Shorts hits and optional `--reference-video` grammar (`reverse-any-video`) via:
+  ```bash
+  npx aivis-studio research --topic "<topic>" --min-views 250000 --director-model fable-5.2 --output ./research/<slug>
+  ```
+  Then pass `--playbook ./research/<slug>/playbook.json` into `plan` or `produce`.
+- **Variety, Feature Boxes & Format-Aware Subtitles**:
+  - Clip planning defaults to `--max-clips 8` using variety-balanced MMR selection across creators, VODs, pacing curves, and hook tags.
+  - Feature/build callouts emit `kind: "feature_box"` at `position: "top_right"` so left-side game HUDs stay clear.
+  - `9:16` renders lower-third themed burned-in captions by default (`--no-burn-captions-9x16` to disable); `16:9` stays clean by default (`--burn-captions-16x9` to opt in) while always exporting `publish/subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
 - **Music & Graphics**: `--bgm-file <path>` for local background music; `--generative-graphics` to opt in to Nano Banana 3 badges/thumbnails.
 
 ### 3. One-Command Production (`produce`)

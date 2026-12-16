@@ -6,6 +6,8 @@ coverage/
 !.env.example
 runs/
 renders/
+/research/
+.hyperframes/
 .cache/
 .tools/
 *.log

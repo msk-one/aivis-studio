@@ -59,6 +59,7 @@ export interface CriticRepairLoopInput {
   ) => Promise<DualCompiledProjects>;
   applyPatch?: (blueprint: EditBlueprint, patch: BlueprintPatch) => EditBlueprint;
   decisionClient?: DecisionClientLike;
+  checkOptions?: OssCheckOptions;
   snapshotRootDir?: string;
   onProgress?: (message: string) => void;
 }
@@ -106,6 +107,7 @@ async function evaluateSingleFormat(params: {
   snapshotDir: string;
   director: StudioDirector;
   decisionClient?: DecisionClientLike;
+  checkOptions?: OssCheckOptions;
 }): Promise<{
   lint: HyperFramesLintResult;
   check: HyperFramesCheckResult;
@@ -113,12 +115,23 @@ async function evaluateSingleFormat(params: {
   critic: CriticEvaluation;
   passed: boolean;
 }> {
-  const { project, blueprint, ossRunner, config, snapshotDir, director, decisionClient } = params;
+  const {
+    project,
+    blueprint,
+    ossRunner,
+    config,
+    snapshotDir,
+    director,
+    decisionClient,
+    checkOptions,
+  } = params;
   await mkdir(snapshotDir, { recursive: true });
 
   const lint = await ossRunner.lint(project.projectDir);
   const check = await ossRunner.check(project.projectDir, {
-    safeZone: project.format === "9x16" ? "shorts" : "standard",
+    safeZone: "standard",
+    samples: 5,
+    ...checkOptions,
   });
   const timestamps = buildSnapshotTimestamps(project);
   const snapshot = await ossRunner.snapshot(project.projectDir, {
@@ -202,48 +215,70 @@ export async function runCriticRepairLoop(
   for (let iteration = 0; iteration <= maxRepairs; iteration++) {
     iterationsRun = iteration + 1;
     const iterLabel = `iter-${iteration}`;
+    const needVertical = iteration === 0 || !lastVertical.passed;
+    const needLandscape = iteration === 0 || !lastLandscape.passed;
+
+    const evaluatedLabels = [
+      ...(needVertical ? ["9x16"] : []),
+      ...(needLandscape ? ["16x9"] : []),
+    ].join(" and ");
     onProgress?.(
-      `Visual Critic [${iterLabel}]: linting, checking, snapshotting & scoring 9x16 and 16x9...`,
+      `Visual Critic [${iterLabel}]: linting, checking, snapshotting & scoring ${evaluatedLabels}...`,
     );
 
-    const verticalEval = await evaluateSingleFormat({
-      project: currentProjects.vertical,
-      blueprint: currentBlueprint,
-      ossRunner,
-      config,
-      snapshotDir: path.join(snapshotRoot, iterLabel, "9x16"),
-      director,
-      decisionClient,
-    });
-
-    const landscapeEval = await evaluateSingleFormat({
-      project: currentProjects.landscape,
-      blueprint: currentBlueprint,
-      ossRunner,
-      config,
-      snapshotDir: path.join(snapshotRoot, iterLabel, "16x9"),
-      director,
-      decisionClient,
-    });
+    const [verticalEval, landscapeEval] = await Promise.all([
+      needVertical
+        ? evaluateSingleFormat({
+            project: currentProjects.vertical,
+            blueprint: currentBlueprint,
+            ossRunner,
+            config,
+            snapshotDir: path.join(snapshotRoot, iterLabel, "9x16"),
+            director,
+            decisionClient,
+            checkOptions: input.checkOptions,
+          })
+        : Promise.resolve(lastVertical),
+      needLandscape
+        ? evaluateSingleFormat({
+            project: currentProjects.landscape,
+            blueprint: currentBlueprint,
+            ossRunner,
+            config,
+            snapshotDir: path.join(snapshotRoot, iterLabel, "16x9"),
+            director,
+            decisionClient,
+            checkOptions: input.checkOptions,
+          })
+        : Promise.resolve(lastLandscape),
+    ]);
 
     lastVertical = verticalEval;
     lastLandscape = landscapeEval;
 
     onProgress?.(
-      `Visual Critic [${iterLabel}]: 9x16=${verticalEval.critic.scores.compositeScore.toFixed(1)} (${verticalEval.passed ? "PASS" : "FAIL"}, lintErr=${verticalEval.lint.errorCount}, checkErr=${verticalEval.check.errorCount}) | 16x9=${landscapeEval.critic.scores.compositeScore.toFixed(1)} (${landscapeEval.passed ? "PASS" : "FAIL"}, lintErr=${landscapeEval.lint.errorCount}, checkErr=${landscapeEval.check.errorCount})`,
+      `Visual Critic [${iterLabel}]: 9x16=${verticalEval.critic.scores.compositeScore.toFixed(1)} (${verticalEval.passed ? "PASS" : "FAIL"}${needVertical ? "" : " cached"}, lintErr=${verticalEval.lint.errorCount}, checkErr=${verticalEval.check.errorCount}) | 16x9=${landscapeEval.critic.scores.compositeScore.toFixed(1)} (${landscapeEval.passed ? "PASS" : "FAIL"}${needLandscape ? "" : " cached"}, lintErr=${landscapeEval.lint.errorCount}, checkErr=${landscapeEval.check.errorCount})`,
     );
 
     // Both formats passed -> record clean final pass and exit
     if (verticalEval.passed && landscapeEval.passed) {
-      verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, null));
-      landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, null));
+      if (needVertical) {
+        verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, null));
+      }
+      if (needLandscape) {
+        landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, null));
+      }
       break;
     }
 
     // Budget exhausted -> record final outcome and exit
     if (iteration >= maxRepairs) {
-      verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, null));
-      landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, null));
+      if (needVertical) {
+        verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, null));
+      }
+      if (needLandscape) {
+        landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, null));
+      }
       break;
     }
 
@@ -297,8 +332,12 @@ export async function runCriticRepairLoop(
       visualTweaks["16x9"] = mergeVisualTweaks(visualTweaks["16x9"], landscapePatch);
     }
 
-    verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, verticalPatch));
-    landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, landscapePatch));
+    if (needVertical) {
+      verticalHistory.push(makeRecord(iteration, "9x16", verticalEval, verticalPatch));
+    }
+    if (needLandscape) {
+      landscapeHistory.push(makeRecord(iteration, "16x9", landscapeEval, landscapePatch));
+    }
 
     onProgress?.(
       `Visual Critic [${iterLabel}]: recompiling dual 9x16 & 16x9 HyperFrames projects with applied patches...`,

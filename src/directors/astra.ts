@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import OpenAI from "openai";
+import { selectVarietyBalancedClips } from "../aivis/variety.js";
 import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
@@ -131,7 +132,7 @@ export interface AstraDirectorOptions {
   client?: AstraClientLike;
   /** Upload top clip MP4 files via Files API for server-side `video_read`. Default: true. */
   uploadClips?: boolean;
-  /** Max clip MP4s to upload per planning pass. Default: 6. */
+  /** Max clip MP4s to upload per planning pass. Default: 4. */
   maxUploadedClips?: number;
 }
 
@@ -186,7 +187,7 @@ export class AstraStudioDirector implements StudioDirector {
       this.client = new OpenAI({ apiKey: options.apiKey }) as unknown as AstraClientLike;
     }
     this.uploadClips = options.uploadClips ?? true;
-    this.maxUploadedClips = Math.max(1, options.maxUploadedClips ?? 6);
+    this.maxUploadedClips = Math.max(1, options.maxUploadedClips ?? 4);
   }
 
   private async cleanupUploadedFiles(fileIds: string[]): Promise<void> {
@@ -219,9 +220,10 @@ export class AstraStudioDirector implements StudioDirector {
   public async planEdit(input: DirectorPlanInput): Promise<EditBlueprint> {
     const uploadedFileIds: string[] = [];
     try {
-      const topClips = [...input.manifest.clips]
-        .sort((a, b) => a.rank - b.rank)
-        .slice(0, Math.max(1, input.maxClips));
+      const topClips = selectVarietyBalancedClips(
+        input.manifest.clips,
+        Math.max(1, input.maxClips),
+      );
       const topClipIds = new Set(topClips.map((c) => c.clip_id));
       const relevantPreps = input.clipPreps.filter((p) => topClipIds.has(p.clipId));
 
@@ -234,42 +236,51 @@ export class AstraStudioDirector implements StudioDirector {
       ];
 
       if (this.uploadClips) {
-        const videoCandidates = topClips.slice(0, this.maxUploadedClips);
-        for (const clip of videoCandidates) {
-          const clipPath = input.resolvedClipPaths[clip.clip_id];
-          if (!clipPath || !fs.existsSync(clipPath)) continue;
-
-          const uploadPath = await prepareAstraUploadVideoPath(
-            clipPath,
-            clip.clip_id,
-            input.workDir,
-          );
-          const fileStream = fs.createReadStream(uploadPath);
-          fileStream.on("error", () => {
-            // Prevent unhandled 'error' events if the stream is destroyed early.
+        const videoCandidates = topClips
+          .slice(0, this.maxUploadedClips)
+          .filter((clip) => {
+            const clipPath = input.resolvedClipPaths[clip.clip_id];
+            return Boolean(clipPath && fs.existsSync(clipPath));
           });
-          try {
-            const uploaded = await this.client.files.create({
-              file: fileStream,
-              purpose: "user_data",
-            });
-            uploadedFileIds.push(uploaded.id);
 
-            userContent.push({
-              type: "input_text",
-              text: `Uploaded video for ${clip.clip_id} (${clip.headline}):`,
+        const uploadedEntries = await Promise.all(
+          videoCandidates.map(async (clip) => {
+            const clipPath = input.resolvedClipPaths[clip.clip_id]!;
+            const uploadPath = await prepareAstraUploadVideoPath(
+              clipPath,
+              clip.clip_id,
+              input.workDir,
+            );
+            const fileStream = fs.createReadStream(uploadPath);
+            fileStream.on("error", () => {
+              // Prevent unhandled 'error' events if the stream is destroyed early.
             });
-            // OpenAI SDK 7.74.1 ResponseHostedVideoReference paired with server video_read tool
-            userContent.push({
-              type: "input_video_reference",
-              execution: "server",
-              file_id: uploaded.id,
-            });
-          } finally {
-            if (!fileStream.destroyed) {
-              fileStream.destroy();
+            try {
+              const uploaded = await this.client.files.create({
+                file: fileStream,
+                purpose: "user_data",
+              });
+              uploadedFileIds.push(uploaded.id);
+              return { clip, fileId: uploaded.id };
+            } finally {
+              if (!fileStream.destroyed) {
+                fileStream.destroy();
+              }
             }
-          }
+          }),
+        );
+
+        for (const { clip, fileId } of uploadedEntries) {
+          userContent.push({
+            type: "input_text",
+            text: `Uploaded video for ${clip.clip_id} (${clip.headline}):`,
+          });
+          // OpenAI SDK ResponseHostedVideoReference paired with server video_read tool
+          userContent.push({
+            type: "input_video_reference",
+            execution: "server",
+            file_id: fileId,
+          });
         }
       }
 
@@ -277,7 +288,7 @@ export class AstraStudioDirector implements StudioDirector {
         model: ASTRA_API_MODEL,
         instructions: buildDirectorSystemPrompt(this.modelId),
         tools: [{ type: "video_read", execution: "server" }],
-        reasoning: { effort: "high" },
+        reasoning: { effort: "medium" },
         input: [
           {
             role: "user",
@@ -335,7 +346,7 @@ export class AstraStudioDirector implements StudioDirector {
       const params: Record<string, unknown> = {
         model: ASTRA_API_MODEL,
         instructions: buildDirectorSystemPrompt(this.modelId),
-        reasoning: { effort: "high" },
+        reasoning: { effort: "medium" },
         input: [
           {
             role: "user",
@@ -379,7 +390,7 @@ export class AstraStudioDirector implements StudioDirector {
       const response = await this.client.responses.create({
         model: ASTRA_API_MODEL,
         instructions: buildDirectorSystemPrompt(this.modelId),
-        reasoning: { effort: "high" },
+        reasoning: { effort: "low" },
         input: [
           {
             role: "user",
@@ -442,7 +453,7 @@ export class AstraStudioDirector implements StudioDirector {
       const response = await this.client.responses.create({
         model: ASTRA_API_MODEL,
         instructions: buildDirectorSystemPrompt(this.modelId),
-        reasoning: { effort: "high" },
+        reasoning: { effort: "low" },
         input: [
           {
             role: "user",

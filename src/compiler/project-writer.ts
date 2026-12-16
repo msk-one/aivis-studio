@@ -12,6 +12,7 @@ import { basename, extname, join, resolve } from "node:path";
 import type {
   AspectFormat,
   BlueprintPatch,
+  BrandStyleKit,
   CaptionPage,
   CompiledProjectInfo,
   DualCompiledProjects,
@@ -32,6 +33,7 @@ import {
 import {
   buildCompositionDocument,
   type CompiledBgmTrackRef,
+  type CompiledBrandFontRef,
   type CompiledMediaAssetRefs,
   type CompiledSfxTrackRef,
   type CompiledVoiceTrackRef,
@@ -45,6 +47,7 @@ export interface CompileDualProjectsInput {
   runDir: string;
   config: StudioConfig;
   visualTweaks?: Partial<Record<AspectFormat, FormatVisualTweaks>>;
+  brandKit?: BrandStyleKit;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -267,9 +270,24 @@ export function applyBlueprintPatch(
     (patch.overlayOverrides ?? []).map((ov) => [ov.id, ov] as const),
   );
 
+  // VFX Protection: if a repair patch attempts to strip transition shaders to "none" on EVERY
+  // non-final scene at once, preserve each scene's existing non-"none" shader so visual polish isn't lost.
+  const nonFinalScenes = blueprint.scenes.slice(0, Math.max(0, blueprint.scenes.length - 1));
+  const nonFinalWithShader = nonFinalScenes.filter((s) => s.transitionOut.shader !== "none");
+  const stripsAllNonFinalTransitions =
+    nonFinalWithShader.length > 0 &&
+    nonFinalWithShader.every((s) => sceneOverrideMap.get(s.sceneId)?.transitionShader === "none");
+
   const nextScenes = blueprint.scenes.map((scene) => {
     const ov = sceneOverrideMap.get(scene.sceneId);
     if (!ov) return { ...scene, transitionOut: { ...scene.transitionOut } };
+
+    const nextShader =
+      stripsAllNonFinalTransitions &&
+      ov.transitionShader === "none" &&
+      scene.transitionOut.shader !== "none"
+        ? scene.transitionOut.shader
+        : (ov.transitionShader ?? scene.transitionOut.shader);
 
     return {
       ...scene,
@@ -290,7 +308,7 @@ export function applyBlueprintPatch(
         ov.durationSec !== undefined ? Math.max(0.5, ov.durationSec) : scene.durationSec,
       transitionOut: {
         ...scene.transitionOut,
-        shader: ov.transitionShader ?? scene.transitionOut.shader,
+        shader: nextShader,
       },
     };
   });
@@ -301,6 +319,7 @@ export function applyBlueprintPatch(
 
     return {
       ...overlay,
+      kind: ov.kind ?? overlay.kind,
       headline: ov.headline ?? overlay.headline,
       subtext: ov.subtext !== undefined ? ov.subtext : overlay.subtext,
       startInSceneSec:
@@ -335,9 +354,11 @@ function stageSingleFormatProject(opts: {
   blueprint: EditBlueprint;
   timeline: SolvedTimelineResult;
   captionPages: CaptionPage[];
+  burnCaptions: boolean;
   media: SynthesizedMediaBundle;
   config: StudioConfig;
   visualTweaks?: FormatVisualTweaks;
+  brandKit?: BrandStyleKit;
 }): CompiledProjectInfo {
   const {
     format,
@@ -347,9 +368,11 @@ function stageSingleFormatProject(opts: {
     blueprint,
     timeline,
     captionPages,
+    burnCaptions,
     media,
     config,
     visualTweaks,
+    brandKit,
   } = opts;
 
   const clipsDir = join(projectDir, "assets", "clips");
@@ -498,7 +521,7 @@ function stageSingleFormatProject(opts: {
     }
   }
 
-  // 4. Hardlink/copy graphic badges.
+  // 4. Hardlink/copy graphic badges and brand assets (fonts & logo).
   const badgeSrcById: Record<string, string> = {};
   for (const [badgeId, badgePath] of Object.entries(media.badgeAssetPaths)) {
     if (!badgePath || !existsSync(badgePath)) continue;
@@ -506,6 +529,55 @@ function stageSingleFormatProject(opts: {
     const fileName = `${sanitizeFileSegment(badgeId)}_${sanitizeFileSegment(basename(badgePath, ext))}${ext}`;
     linkOrCopyFile(badgePath, join(badgesDir, fileName));
     badgeSrcById[badgeId] = `assets/badges/${fileName}`;
+  }
+
+  const brandFonts: CompiledBrandFontRef[] = [];
+  let brandLogoSrc: string | null = null;
+  let outroBrandLogoSrc: string | null = null;
+  if (brandKit) {
+    if (brandKit.fonts.length > 0) {
+      const brandFontsDir = join(projectDir, "assets", "brand", "fonts");
+      let createdBrandFontsDir = false;
+      const usedBrandFontNames = new Set<string>();
+      for (const fontAsset of brandKit.fonts) {
+        if (!fontAsset.sourcePath || !existsSync(fontAsset.sourcePath)) continue;
+        if (!createdBrandFontsDir) {
+          mkdirSync(brandFontsDir, { recursive: true });
+          createdBrandFontsDir = true;
+        }
+        const ext = extname(fontAsset.sourcePath) || ".woff2";
+        const stem = sanitizeFileSegment(basename(fontAsset.sourcePath, ext));
+        let fileName = `${stem}${ext}`;
+        let suffix = 1;
+        while (usedBrandFontNames.has(fileName)) {
+          fileName = `${stem}_${suffix++}${ext}`;
+        }
+        usedBrandFontNames.add(fileName);
+        linkOrCopyFile(fontAsset.sourcePath, join(brandFontsDir, fileName));
+        brandFonts.push({
+          family: fontAsset.family,
+          weight: fontAsset.weight,
+          style: fontAsset.style,
+          src: `assets/brand/fonts/${fileName}`,
+          format: fontAsset.format,
+        });
+      }
+    }
+
+    if (brandKit.logoAssetPath && existsSync(brandKit.logoAssetPath)) {
+      const brandDir = join(projectDir, "assets", "brand");
+      mkdirSync(brandDir, { recursive: true });
+      const ext = extname(brandKit.logoAssetPath) || ".svg";
+      const stem = sanitizeFileSegment(basename(brandKit.logoAssetPath, ext));
+      const fileName = `${stem}${ext}`;
+      linkOrCopyFile(brandKit.logoAssetPath, join(brandDir, fileName));
+      brandLogoSrc = `assets/brand/${fileName}`;
+      if (!brandKit.inlineLogoSvg) {
+        const outroAlias = `${stem}_outro${ext}`;
+        linkOrCopyFile(brandKit.logoAssetPath, join(brandDir, outroAlias));
+        outroBrandLogoSrc = `assets/brand/${outroAlias}`;
+      }
+    }
   }
 
   const assetRefs: CompiledMediaAssetRefs = {
@@ -519,6 +591,9 @@ function stageSingleFormatProject(opts: {
     sfxTracks,
     bgmTrack,
     badgeSrcById,
+    brandFonts,
+    brandLogoSrc,
+    outroBrandLogoSrc,
   };
 
   // 5. Build and emit index.html and hyperframes.json.
@@ -528,9 +603,11 @@ function stageSingleFormatProject(opts: {
     height,
     blueprint,
     timeline,
-    captionPages,
+    captionPages: burnCaptions ? captionPages : [],
     assets: assetRefs,
     visualTweaks,
+    brandKit,
+    burnCaptions,
   });
 
   const indexHtmlPath = join(projectDir, "index.html");
@@ -563,7 +640,7 @@ function stageSingleFormatProject(opts: {
 export async function compileDualHyperFramesProjects(
   input: CompileDualProjectsInput,
 ): Promise<DualCompiledProjects> {
-  const { blueprint, bundle, media, runDir, config, visualTweaks } = input;
+  const { blueprint, bundle, media, runDir, config, visualTweaks, brandKit } = input;
   mkdirSync(runDir, { recursive: true });
 
   const timeline = solveTimeline(blueprint, bundle);
@@ -643,6 +720,9 @@ export async function compileDualHyperFramesProjects(
   const verticalDir = join(runDir, "projects", "9x16");
   const landscapeDir = join(runDir, "projects", "16x9");
 
+  const burn9x16 = config.burnCaptions9x16 ?? brandKit?.captions?.burnIn9x16 ?? true;
+  const burn16x9 = config.burnCaptions16x9 ?? brandKit?.captions?.burnIn16x9 ?? false;
+
   const vertical = stageSingleFormatProject({
     format: "9x16",
     width: 1080,
@@ -651,9 +731,11 @@ export async function compileDualHyperFramesProjects(
     blueprint,
     timeline,
     captionPages: captionPages9x16,
+    burnCaptions: burn9x16,
     media,
     config,
     visualTweaks: visualTweaks?.["9x16"],
+    brandKit,
   });
 
   const landscape = stageSingleFormatProject({
@@ -664,9 +746,11 @@ export async function compileDualHyperFramesProjects(
     blueprint,
     timeline,
     captionPages: captionPages16x9,
+    burnCaptions: burn16x9,
     media,
     config,
     visualTweaks: visualTweaks?.["16x9"],
+    brandKit,
   });
 
   return {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
+import { selectVarietyBalancedClips } from "../aivis/variety.js";
 import { redactSecrets } from "../security.js";
 import type {
   BlueprintPatch,
@@ -309,7 +310,11 @@ export class FableStudioDirector implements StudioDirector {
 
   private async sendTurn(
     userContent: FableContentBlock[],
-    options: { resetHistory: boolean; schema?: Record<string, unknown> },
+    options: {
+      resetHistory: boolean;
+      schema?: Record<string, unknown>;
+      effort?: "low" | "medium" | "high" | "xhigh";
+    },
   ): Promise<FableMessageResponse> {
     const userMessage: FableMessageParam = Object.freeze({
       role: "user" as const,
@@ -320,9 +325,8 @@ export class FableStudioDirector implements StudioDirector {
     const messagesForRequest: FableMessageParam[] = [...baseHistory, userMessage];
 
     // IMPORTANT for claude-fable-5-2 with adaptive thinking:
-    // - Use thinking: { type: "adaptive" } + output_config: { effort } (default "high" so
-    //   thinking tokens do not exhaust max_tokens before emitting the JSON text block)
-    // - NEVER pass temperature, top_p, or top_k!
+    // - Use thinking: { type: "adaptive" } + output_config: { effort } (standard tier ONLY;
+    //   never pass service_tier: "priority" / "fast", and NEVER pass temperature, top_p, or top_k!)
     const buildParams = (effortLevel: "low" | "medium" | "high" | "xhigh"): Record<string, unknown> => {
       const outputConfig: Record<string, unknown> = {
         effort: effortLevel,
@@ -343,10 +347,15 @@ export class FableStudioDirector implements StudioDirector {
       };
     };
 
-    let response = await this.client.messages.create(buildParams(this.effort));
-    if (!hasAnthropicText(response) && this.effort !== "medium" && this.effort !== "low") {
-      // Adaptive thinking consumed the entire max_tokens budget; retry cleanly at medium effort
-      response = await this.client.messages.create(buildParams("medium"));
+    const primaryEffort = options.effort ?? this.effort;
+    let response = await this.client.messages.create(buildParams(primaryEffort));
+    if (!hasAnthropicText(response) && primaryEffort !== "low") {
+      // Adaptive thinking consumed max_tokens; step down effort cleanly until text emits
+      const nextEffort = primaryEffort === "medium" ? "low" : "medium";
+      response = await this.client.messages.create(buildParams(nextEffort));
+      if (!hasAnthropicText(response) && nextEffort !== "low") {
+        response = await this.client.messages.create(buildParams("low"));
+      }
     }
 
     const assistantMessage: FableMessageParam = Object.freeze({
@@ -361,9 +370,10 @@ export class FableStudioDirector implements StudioDirector {
 
   public async planEdit(input: DirectorPlanInput): Promise<EditBlueprint> {
     try {
-      const topClips = [...input.manifest.clips]
-        .sort((a, b) => a.rank - b.rank)
-        .slice(0, Math.max(1, input.maxClips));
+      const topClips = selectVarietyBalancedClips(
+        input.manifest.clips,
+        Math.max(1, input.maxClips),
+      );
       const topClipIds = new Set(topClips.map((c) => c.clip_id));
       const relevantPreps = input.clipPreps.filter((p) => topClipIds.has(p.clipId));
 
@@ -424,6 +434,7 @@ export class FableStudioDirector implements StudioDirector {
       const response = await this.sendTurn(userContent, {
         resetHistory: false,
         schema: BLUEPRINT_PATCH_JSON_SCHEMA,
+        effort: "medium",
       });
 
       const text = extractAnthropicText(response);
@@ -448,12 +459,12 @@ export class FableStudioDirector implements StudioDirector {
       ];
 
       // Run publish copy as a standalone single turn (keeping repair history clean)
-      const response = await this.client.messages.create({
+      const makeCopyParams = (effortLevel: "medium" | "low"): Record<string, unknown> => ({
         model: FABLE_API_MODEL,
         max_tokens: 8192,
         thinking: { type: "adaptive" },
         output_config: {
-          effort: "medium",
+          effort: effortLevel,
           format: {
             type: "json_schema",
             schema: PUBLISH_COPY_JSON_SCHEMA,
@@ -467,6 +478,11 @@ export class FableStudioDirector implements StudioDirector {
           },
         ],
       });
+
+      let response = await this.client.messages.create(makeCopyParams("medium"));
+      if (!hasAnthropicText(response)) {
+        response = await this.client.messages.create(makeCopyParams("low"));
+      }
 
       const text = extractAnthropicText(response);
       const parsedJson = extractJsonObject(text);
@@ -509,7 +525,7 @@ export class FableStudioDirector implements StudioDirector {
       }
 
       // Stateless single-turn call so the repair loop's thinking-block history is NEVER mutated.
-      const makeEvalParams = (effortLevel: "medium" | "high"): Record<string, unknown> => ({
+      const makeEvalParams = (effortLevel: "medium" | "low"): Record<string, unknown> => ({
         model: FABLE_API_MODEL,
         max_tokens: 12288,
         thinking: { type: "adaptive" },
@@ -529,9 +545,9 @@ export class FableStudioDirector implements StudioDirector {
         ],
       });
 
-      let response = await this.client.messages.create(makeEvalParams("high"));
+      let response = await this.client.messages.create(makeEvalParams("medium"));
       if (!hasAnthropicText(response)) {
-        response = await this.client.messages.create(makeEvalParams("medium"));
+        response = await this.client.messages.create(makeEvalParams("low"));
       }
 
       const text = extractAnthropicText(response);

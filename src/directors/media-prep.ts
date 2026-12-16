@@ -220,6 +220,8 @@ async function analyzeAudioRmsSummary(
       [
         "-v",
         "info",
+        "-t",
+        "45",
         "-i",
         clipPath,
         "-vn",
@@ -236,12 +238,12 @@ async function analyzeAudioRmsSummary(
         windowsHide: true,
       },
     );
-    return summarizeVolumedetectAndSilence(stderr, durationSec);
+    return summarizeVolumedetectAndSilence(stderr, Math.min(durationSec, 45));
   } catch (err) {
     // ffmpeg writes filter stats to stderr; if the clip had an unplayable audio track, degrade gracefully
     const errObj = err as { stderr?: string; message?: string };
     if (errObj.stderr && /mean_volume:/i.test(errObj.stderr)) {
-      return summarizeVolumedetectAndSilence(errObj.stderr, durationSec);
+      return summarizeVolumedetectAndSilence(errObj.stderr, Math.min(durationSec, 45));
     }
     return `audio=present (analysis_unavailable: ${errObj.message ?? "ffmpeg error"})`;
   }
@@ -265,9 +267,15 @@ export async function prepareClipMediaPreps(
     (clip) => !requestedSet || requestedSet.has(clip.clip_id),
   );
 
-  const results: ClipMediaPrep[] = [];
+  if (targetClips.length === 0) {
+    return [];
+  }
 
-  for (const clip of targetClips) {
+  const results = new Array<ClipMediaPrep>(targetClips.length);
+  const concurrency = Math.min(4, targetClips.length);
+  let nextIndex = 0;
+
+  const processClip = async (clip: CatalogClip): Promise<ClipMediaPrep> => {
     const clipPath = bundle.resolvedClipPaths[clip.clip_id];
     if (!clipPath) {
       throw new Error(`Resolved clip path missing for clip_id="${clip.clip_id}"`);
@@ -285,7 +293,7 @@ export async function prepareClipMediaPreps(
       meta.durationSec,
     );
 
-    results.push({
+    return {
       clipId: clip.clip_id,
       clipPath,
       durationSec: meta.durationSec,
@@ -295,8 +303,17 @@ export async function prepareClipMediaPreps(
       hasAudio: meta.hasAudio,
       filmstripPath,
       rmsEnvelopeSummary,
-    });
-  }
+    };
+  };
 
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= targetClips.length) break;
+      results[idx] = await processClip(targetClips[idx]!);
+    }
+  });
+
+  await Promise.all(workers);
   return results;
 }

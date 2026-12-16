@@ -23,6 +23,7 @@ import {
   type SnapshotCaptureResult,
   type StudioConfig,
   type StudioDirector,
+  type TopicViralPlaybook,
 } from "../types/core.js";
 
 export type {
@@ -54,6 +55,7 @@ export interface DiagnoseAndPatchInput {
 export interface GeneratePublishCopyInput {
   blueprint: EditBlueprint;
   manifest: DirectorPlanInput["manifest"];
+  viralPlaybook?: TopicViralPlaybook;
 }
 
 export interface EvaluateSnapshotsDirectorInput {
@@ -67,6 +69,23 @@ export interface EvaluateSnapshotsDirectorInput {
 // ---------------------------------------------------------------------------
 // JSON Schemas for Structured Outputs across Gemini / OpenAI / Anthropic
 // ---------------------------------------------------------------------------
+
+const HERO_OVERLAY_KIND_ENUM = [
+  "feature_box",
+  "hook_title",
+  "stat_callout",
+  "lower_third",
+] as const;
+
+const HERO_OVERLAY_POSITION_ENUM = [
+  "top_right",
+  "top_left",
+  "top_center",
+  "lower_left",
+  "top_safe",
+  "center_safe",
+  "lower_third_safe",
+] as const;
 
 const SFX_ENUM = [
   "whoosh_fast",
@@ -241,7 +260,8 @@ export const EDIT_BLUEPRINT_JSON_SCHEMA: Record<string, unknown> = {
           sceneIndex: { type: "integer" },
           startInSceneSec: { type: "number" },
           durationSec: { type: "number" },
-          position: { type: "string", enum: ["top_safe", "center_safe", "lower_third_safe"] },
+          kind: { type: "string", enum: [...HERO_OVERLAY_KIND_ENUM] },
+          position: { type: "string", enum: [...HERO_OVERLAY_POSITION_ENUM] },
           eyebrow: { type: "string" },
           headline: { type: "string" },
           subtext: { type: "string" },
@@ -323,11 +343,12 @@ export const BLUEPRINT_PATCH_JSON_SCHEMA: Record<string, unknown> = {
         required: ["id"],
         properties: {
           id: { type: "string" },
+          kind: { type: "string", enum: [...HERO_OVERLAY_KIND_ENUM] },
           headline: { type: "string" },
           subtext: { type: "string" },
           startInSceneSec: { type: "number" },
           durationSec: { type: "number" },
-          position: { type: "string", enum: ["top_safe", "center_safe", "lower_third_safe"] },
+          position: { type: "string", enum: [...HERO_OVERLAY_POSITION_ENUM] },
           customHtmlFragment: { type: "string" },
           customCss: { type: "string" },
         },
@@ -444,7 +465,8 @@ const VALID_VERTICAL_MODES = new Set<string>(["focal_crop", "facecam_split", "ci
 const VALID_DISPLAY_FONTS = new Set<string>(["Anton", "Space Grotesk", "Inter"]);
 const VALID_BODY_FONTS = new Set<string>(["Inter", "Space Grotesk"]);
 const VALID_CAPTION_STYLES = new Set<string>(["pill_karaoke", "kinetic_slam", "clean_highlight"]);
-const VALID_OVERLAY_POSITIONS = new Set<string>(["top_safe", "center_safe", "lower_third_safe"]);
+const VALID_OVERLAY_KINDS = new Set<string>(HERO_OVERLAY_KIND_ENUM);
+const VALID_OVERLAY_POSITIONS = new Set<string>(HERO_OVERLAY_POSITION_ENUM);
 const VALID_OVERLAY_ENTRANCES = new Set<string>(["slam", "slide_up", "scale_pop", "glitch_in"]);
 const VALID_BADGE_ASPECTS = new Set<string>(["1:1", "4:3", "16:9"]);
 const VALID_BADGE_PLACEMENTS = new Set<string>(["top_left_safe", "top_right_safe", "above_caption"]);
@@ -607,10 +629,15 @@ function normalizeRawBlueprintPreParse(
     .map((o, idx) => {
       const headline = typeof o.headline === "string" ? o.headline.trim().slice(0, 120) : "";
       if (!headline) return null;
+      const kind =
+        typeof o.kind === "string" && VALID_OVERLAY_KINDS.has(o.kind.trim())
+          ? o.kind.trim()
+          : undefined;
+      const defaultPosition = kind === "feature_box" ? "top_right" : "top_safe";
       const position =
         typeof o.position === "string" && VALID_OVERLAY_POSITIONS.has(o.position.trim())
           ? o.position.trim()
-          : "top_safe";
+          : defaultPosition;
       const entranceAnimation =
         typeof o.entranceAnimation === "string" &&
         VALID_OVERLAY_ENTRANCES.has(o.entranceAnimation.trim())
@@ -626,6 +653,7 @@ function normalizeRawBlueprintPreParse(
         headline,
         entranceAnimation,
       };
+      if (kind !== undefined) normalized.kind = kind;
       const eyebrow = asOptionalNonEmptyString(o.eyebrow, 60);
       if (eyebrow !== undefined) normalized.eyebrow = eyebrow;
       const subtext = asOptionalNonEmptyString(o.subtext, 160);
@@ -899,6 +927,9 @@ export function validateBlueprintPatch(raw: unknown, blueprint: EditBlueprint): 
         const id = asOptionalNonEmptyString(o.id);
         if (!id) return null;
         const entry: Record<string, unknown> = { id };
+        if (typeof o.kind === "string" && VALID_OVERLAY_KINDS.has(o.kind.trim())) {
+          entry.kind = o.kind.trim();
+        }
         const headline = asOptionalNonEmptyString(o.headline, 120);
         if (headline !== undefined) entry.headline = headline;
         if (typeof o.subtext === "string") entry.subtext = o.subtext.trim().slice(0, 160);

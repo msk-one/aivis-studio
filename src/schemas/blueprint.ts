@@ -73,12 +73,30 @@ export const GraphicBadgeRequestSchema: z.ZodType<GraphicBadgeRequest> = z.objec
   placement: z.enum(["top_left_safe", "top_right_safe", "above_caption"]),
 });
 
+export const HeroOverlayKindSchema = z.enum([
+  "feature_box",
+  "hook_title",
+  "stat_callout",
+  "lower_third",
+]);
+
+export const HeroOverlayPositionSchema = z.enum([
+  "top_right",
+  "top_left",
+  "top_center",
+  "lower_left",
+  "top_safe",
+  "center_safe",
+  "lower_third_safe",
+]);
+
 export const HeroOverlaySpecSchema: z.ZodType<HeroOverlaySpec> = z.object({
   id: z.string().min(1),
   sceneIndex: z.number().int().min(0),
   startInSceneSec: z.number().min(0),
   durationSec: z.number().positive().max(30),
-  position: z.enum(["top_safe", "center_safe", "lower_third_safe"]),
+  kind: HeroOverlayKindSchema.optional(),
+  position: HeroOverlayPositionSchema,
   eyebrow: z.string().max(60).optional(),
   headline: z.string().min(1).max(120),
   subtext: z.string().max(160).optional(),
@@ -161,11 +179,12 @@ export const BlueprintPatchSchema: z.ZodType<BlueprintPatch> = z.object({
     .array(
       z.object({
         id: z.string().min(1),
+        kind: HeroOverlayKindSchema.optional(),
         headline: z.string().min(1).max(120).optional(),
         subtext: z.string().max(160).optional(),
         startInSceneSec: z.number().min(0).optional(),
         durationSec: z.number().positive().max(30).optional(),
-        position: z.enum(["top_safe", "center_safe", "lower_third_safe"]).optional(),
+        position: HeroOverlayPositionSchema.optional(),
         customHtmlFragment: z.string().max(8000).optional(),
         customCss: z.string().max(8000).optional(),
       }),

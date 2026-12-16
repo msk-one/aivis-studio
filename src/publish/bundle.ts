@@ -14,6 +14,7 @@ import type {
   HyperFramesLintResult,
   CriticEvaluation,
 } from "../types/core.js";
+import type { SubtitleSidecarPaths } from "./subtitles.js";
 
 export interface FormatPublishBundleInput {
   finalVideoPath: string;
@@ -32,6 +33,7 @@ export interface AssemblePublishBundleInput {
   blueprint: EditBlueprint;
   copy: PublishCopy;
   hyperframesMode?: HyperFramesMode;
+  subtitles?: SubtitleSidecarPaths;
   vertical: FormatPublishBundleInput;
   landscape: FormatPublishBundleInput;
 }
@@ -62,8 +64,9 @@ export function formatPublishMarkdown(params: {
   blueprint: EditBlueprint;
   copy: PublishCopy;
   qaCertificate: QaCertificate;
+  subtitles?: SubtitleSidecarPaths;
 }): string {
-  const { runId, blueprint, copy, qaCertificate } = params;
+  const { runId, blueprint, copy, qaCertificate, subtitles } = params;
   const hashtagsLine = copy.hashtags
     .map((h) => (h.startsWith("#") ? h : `#${h}`))
     .join(" ");
@@ -78,6 +81,36 @@ export function formatPublishMarkdown(params: {
   const v = qaCertificate.vertical;
   const l = qaCertificate.landscape;
 
+  const hasSubtitles = Boolean(
+    subtitles?.subtitles16x9SrtPath ||
+      subtitles?.subtitlesSrtPath ||
+      subtitles?.subtitles9x16SrtPath ||
+      subtitles?.subtitlesVttPath,
+  );
+  const subtitleUploadFiles = [
+    subtitles?.subtitles16x9SrtPath ? `\`${path.basename(subtitles.subtitles16x9SrtPath)}\`` : null,
+    subtitles?.subtitlesSrtPath ? `\`${path.basename(subtitles.subtitlesSrtPath)}\`` : null,
+    subtitles?.subtitlesVttPath ? `\`${path.basename(subtitles.subtitlesVttPath)}\`` : null,
+  ].filter(Boolean);
+  const youtubeSubtitlesNote = hasSubtitles
+    ? [
+        "",
+        "### Closed Captions / Subtitles Sidecars (YouTube & Reddit 16:9)",
+        `Landscape \`final_16x9.mp4\` keeps the gameplay frame clean without burned-in subtitles. Upload ${subtitleUploadFiles.join(" / ")} directly as closed-caption sidecars in YouTube Studio or Reddit.`,
+      ]
+    : [
+        "",
+        "### Closed Captions / Subtitles Sidecars (YouTube & Reddit 16:9)",
+        "Landscape `final_16x9.mp4` keeps the frame clean; attach `subtitles_16x9.srt` / `subtitles.srt` sidecar files when narration/transcript cues are present.",
+      ];
+
+  const shortsSubtitlesNote = subtitles?.subtitles9x16SrtPath
+    ? [
+        "",
+        `- **Optional 9:16 SRT Sidecar:** \`${path.basename(subtitles.subtitles9x16SrtPath)}\``,
+      ]
+    : [];
+
   return [
     `# Publish Package — ${blueprint.title}`,
     "",
@@ -89,7 +122,7 @@ export function formatPublishMarkdown(params: {
     "",
     "---",
     "",
-    "## YouTube (16:9 — `final_16x9.mp4` + `thumb_16x9.png`)",
+    "## YouTube / Reddit (16:9 — `final_16x9.mp4` + `thumb_16x9.png`)",
     "",
     "### Title",
     "```text",
@@ -110,6 +143,7 @@ export function formatPublishMarkdown(params: {
     "",
     hashtagsLine,
     "```",
+    ...youtubeSubtitlesNote,
     "",
     "---",
     "",
@@ -124,6 +158,7 @@ export function formatPublishMarkdown(params: {
     "```text",
     `${copy.tiktokCaption}\n\n${hashtagsLine}`,
     "```",
+    ...shortsSubtitlesNote,
     "",
     "---",
     "",
@@ -186,6 +221,35 @@ export async function assemblePublishBundle(
     copyIfDistinct(input.vertical.thumbnailPath, thumb9x16Path),
     copyIfDistinct(input.landscape.thumbnailPath, thumb16x9Path),
   ]);
+
+  const resolvedSubtitles: SubtitleSidecarPaths = {};
+  const subtitleEntries: Array<{
+    key: keyof SubtitleSidecarPaths;
+    src?: string;
+    destName: string;
+  }> = [
+    { key: "subtitlesSrtPath", src: input.subtitles?.subtitlesSrtPath, destName: "subtitles.srt" },
+    {
+      key: "subtitles16x9SrtPath",
+      src: input.subtitles?.subtitles16x9SrtPath,
+      destName: "subtitles_16x9.srt",
+    },
+    {
+      key: "subtitles9x16SrtPath",
+      src: input.subtitles?.subtitles9x16SrtPath,
+      destName: "subtitles_9x16.srt",
+    },
+    { key: "subtitlesVttPath", src: input.subtitles?.subtitlesVttPath, destName: "subtitles.vtt" },
+  ];
+
+  await Promise.all(
+    subtitleEntries.map(async ({ key, src, destName }) => {
+      if (!src || !existsSync(src)) return;
+      const dst = path.join(publishDir, destName);
+      await copyIfDistinct(src, dst);
+      resolvedSubtitles[key] = dst;
+    }),
+  );
 
   const verticalPassed =
     input.vertical.lint.errorCount === 0 &&
@@ -250,6 +314,18 @@ export async function assemblePublishBundle(
       final16x9: "final_16x9.mp4",
       thumb9x16: "thumb_9x16.png",
       thumb16x9: "thumb_16x9.png",
+      ...(resolvedSubtitles.subtitlesSrtPath
+        ? { subtitlesSrt: path.basename(resolvedSubtitles.subtitlesSrtPath) }
+        : {}),
+      ...(resolvedSubtitles.subtitles16x9SrtPath
+        ? { subtitles16x9Srt: path.basename(resolvedSubtitles.subtitles16x9SrtPath) }
+        : {}),
+      ...(resolvedSubtitles.subtitles9x16SrtPath
+        ? { subtitles9x16Srt: path.basename(resolvedSubtitles.subtitles9x16SrtPath) }
+        : {}),
+      ...(resolvedSubtitles.subtitlesVttPath
+        ? { subtitlesVtt: path.basename(resolvedSubtitles.subtitlesVttPath) }
+        : {}),
       publishMarkdown: "PUBLISH.md",
       qaCertificate: "qa_certificate.json",
     },
@@ -261,6 +337,7 @@ export async function assemblePublishBundle(
     blueprint: input.blueprint,
     copy: input.copy,
     qaCertificate,
+    subtitles: resolvedSubtitles,
   });
 
   await Promise.all([
@@ -283,6 +360,18 @@ export async function assemblePublishBundle(
     final16x9Path,
     thumb9x16Path,
     thumb16x9Path,
+    ...(resolvedSubtitles.subtitlesSrtPath
+      ? { subtitlesSrtPath: resolvedSubtitles.subtitlesSrtPath }
+      : {}),
+    ...(resolvedSubtitles.subtitles16x9SrtPath
+      ? { subtitles16x9SrtPath: resolvedSubtitles.subtitles16x9SrtPath }
+      : {}),
+    ...(resolvedSubtitles.subtitles9x16SrtPath
+      ? { subtitles9x16SrtPath: resolvedSubtitles.subtitles9x16SrtPath }
+      : {}),
+    ...(resolvedSubtitles.subtitlesVttPath
+      ? { subtitlesVttPath: resolvedSubtitles.subtitlesVttPath }
+      : {}),
     publishMarkdownPath,
     publishMetadataPath,
     qaCertificatePath,

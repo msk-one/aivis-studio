@@ -18,3 +18,15 @@ export {
   type AssemblePublishBundleInput,
   type FormatPublishBundleInput,
 } from "./bundle.js";
+export {
+  formatSrtTimestamp,
+  formatVttTimestamp,
+  buildSubtitleCuesFromWords,
+  formatSrtSubtitles,
+  formatVttSubtitles,
+  writeSubtitleSidecars,
+  type SubtitleCue,
+  type BuildSubtitleCuesOptions,
+  type SubtitleSidecarPaths,
+  type WriteSubtitleSidecarsInput,
+} from "./subtitles.js";

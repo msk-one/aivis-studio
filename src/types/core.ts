@@ -172,12 +172,24 @@ export interface GraphicBadgeRequest {
   placement: "top_left_safe" | "top_right_safe" | "above_caption";
 }
 
+export type HeroOverlayKind = "feature_box" | "hook_title" | "stat_callout" | "lower_third";
+
+export type HeroOverlayPosition =
+  | "top_right"
+  | "top_left"
+  | "top_center"
+  | "lower_left"
+  | "top_safe"
+  | "center_safe"
+  | "lower_third_safe";
+
 export interface HeroOverlaySpec {
   id: string;
   sceneIndex: number;
   startInSceneSec: number;
   durationSec: number;
-  position: "top_safe" | "center_safe" | "lower_third_safe";
+  kind?: HeroOverlayKind;
+  position: HeroOverlayPosition;
   eyebrow?: string;
   headline: string;
   subtext?: string;
@@ -263,6 +275,102 @@ export interface ClipMediaPrep {
   rmsEnvelopeSummary: string;
 }
 
+export interface BrandFontAsset {
+  family: string;
+  weight: string;
+  style: "normal" | "italic";
+  sourcePath: string;
+  format: "woff2" | "truetype" | "opentype";
+}
+
+export interface BrandStyleKit {
+  brandName: string;
+  sourcePath: string;
+  themeOverrides: Partial<ThemeTokens> & {
+    borderHex?: string;
+    mutedInkHex?: string;
+    cardRadiusPx?: number;
+    cardBorderWidthPx?: number;
+  };
+  cssVariables: Record<string, string>;
+  customBrandCss: string;
+  fonts: BrandFontAsset[];
+  logoAssetPath?: string;
+  inlineLogoSvg?: string;
+  watermarkTag?: string;
+  captions?: {
+    burnIn9x16?: boolean;
+    burnIn16x9?: boolean;
+    verticalBottomPct?: number;
+    variant?: "themed_stroke" | "glass_pill" | "brand_card";
+  };
+  editorialGuidelines: string;
+}
+
+export interface BenchmarkVideoEntry {
+  videoId: string;
+  url: string;
+  title: string;
+  channel: string;
+  viewCount: number;
+  viewCountText: string;
+  durationText: string;
+  isShort: boolean;
+  publishedText?: string;
+  thumbnailPath?: string;
+  whyItClicked?: string;
+}
+
+export interface ReferenceVideoGrammar {
+  videoPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSec: number;
+  cutCount: number;
+  medianShotDurationSec: number;
+  cutsPerMinute: number;
+  first3sEventCount: number;
+  lookSummary?: {
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    warmth?: number;
+  };
+  notes: string[];
+}
+
+export interface TopicViralPlaybook {
+  schemaVersion: "1.0.0";
+  topic: string;
+  minViews: number;
+  generatedAtUtc: string;
+  directorModel: DirectorModelId;
+  benchmarkVideos: BenchmarkVideoEntry[];
+  topChannels: Array<{
+    channel: string;
+    exampleVideoCount: number;
+    maxViews: number;
+    formatPattern: string;
+  }>;
+  referenceGrammar?: ReferenceVideoGrammar[];
+  platformGuidelines: {
+    youtube16x9: string[];
+    shorts9x16: string[];
+    reddit: string[];
+  };
+  directorDirectives: {
+    recommendedTargetDurationSec: number;
+    idealSceneDurationRangeSec: [number, number];
+    minDistinctClipsRatio: number;
+    shaderTransitionRatio: number;
+    openingHookRule: string;
+    featureBoxRule: string;
+    titleFormulas: string[];
+  };
+  summaryMarkdown: string;
+}
+
 export interface DirectorPlanInput {
   scenarioPrompt: string;
   manifest: Stage1Manifest;
@@ -272,6 +380,8 @@ export interface DirectorPlanInput {
   targetDurationSec: number;
   fps: 30 | 60;
   workDir: string;
+  brandKit?: BrandStyleKit;
+  viralPlaybook?: TopicViralPlaybook;
 }
 
 export interface BlueprintPatch {
@@ -290,11 +400,12 @@ export interface BlueprintPatch {
   }>;
   overlayOverrides?: Array<{
     id: string;
+    kind?: HeroOverlayKind;
     headline?: string;
     subtext?: string;
     startInSceneSec?: number;
     durationSec?: number;
-    position?: "top_safe" | "center_safe" | "lower_third_safe";
+    position?: HeroOverlayPosition;
     customHtmlFragment?: string;
     customCss?: string;
   }>;
@@ -586,6 +697,10 @@ export interface PublishArtifacts {
   final16x9Path: string;
   thumb9x16Path: string;
   thumb16x9Path: string;
+  subtitlesSrtPath?: string;
+  subtitles16x9SrtPath?: string;
+  subtitles9x16SrtPath?: string;
+  subtitlesVttPath?: string;
   publishMarkdownPath: string;
   publishMetadataPath: string;
   qaCertificatePath: string;
@@ -611,6 +726,10 @@ export interface StudioConfig {
   heygenVoiceId?: string;
   bgmFilePath?: string;
   generativeGraphics: boolean;
+  brandStylePath?: string;
+  viralPlaybookPath?: string;
+  burnCaptions9x16?: boolean;
+  burnCaptions16x9?: boolean;
   geminiApiKey?: string;
   openaiApiKey?: string;
   anthropicApiKey?: string;

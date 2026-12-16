@@ -1,5 +1,6 @@
 import type {
   AspectFormat,
+  BrandStyleKit,
   CaptionPage,
   EditBlueprint,
   HeroOverlaySpec,
@@ -9,8 +10,8 @@ import {
   computeVerticalFrameLayout,
   fitCaptionFontSize,
   fitHeadlineFontSize,
-  getOverlaySlotBox,
-  getSafeZoneBounds,
+  getComponentAnchorBox,
+  getOrganicShortCaptionBand,
   type FrameLayoutSpec,
   type SolvedTimelineResult,
 } from "../remotion-bridge/index.js";
@@ -53,6 +54,14 @@ export interface CompiledBgmTrackRef {
   trackIndex: number;
 }
 
+export interface CompiledBrandFontRef {
+  family: string;
+  weight: string;
+  style: "normal" | "italic";
+  src: string;
+  format: "woff2" | "truetype" | "opentype";
+}
+
 export interface CompiledMediaAssetRefs {
   /** Map from sceneIndex -> relative asset path (e.g. `assets/clips/clip_01.mp4`). */
   primaryClipSrcByScene: Record<number, string>;
@@ -74,6 +83,12 @@ export interface CompiledMediaAssetRefs {
   bgmTrack?: CompiledBgmTrackRef | null;
   /** Map from badgeAssetId -> relative path (`assets/badges/<file>`). */
   badgeSrcById: Record<string, string>;
+  /** Optional staged local brand font files (`assets/brand/fonts/<file>`). */
+  brandFonts?: CompiledBrandFontRef[];
+  /** Optional staged local brand logo asset (`assets/brand/<file>`). */
+  brandLogoSrc?: string | null;
+  /** Optional zero-byte hardlink alias for outro brand logo to avoid duplicate_media_discovery_risk. */
+  outroBrandLogoSrc?: string | null;
 }
 
 export interface BuildCompositionHtmlInput {
@@ -85,6 +100,8 @@ export interface BuildCompositionHtmlInput {
   captionPages: CaptionPage[];
   assets: CompiledMediaAssetRefs;
   visualTweaks?: FormatVisualTweaks;
+  brandKit?: BrandStyleKit;
+  burnCaptions?: boolean;
 }
 
 export interface BuiltCompositionDocument {
@@ -92,6 +109,21 @@ export interface BuiltCompositionDocument {
   hyperframesJson: string;
   layoutsByScene: FrameLayoutSpec[];
   sanitizerWarnings: string[];
+}
+
+function scopeSvgIds(svgMarkup: string, prefix: string): string {
+  const ids: string[] = [];
+  for (const m of svgMarkup.matchAll(/\bid="([A-Za-z_][\w-]*)"/g)) {
+    if (m[1]) ids.push(m[1]);
+  }
+  let out = svgMarkup;
+  for (const id of ids) {
+    const scoped = `${prefix}-${id}`;
+    out = out
+      .replace(new RegExp(`\\bid="${id}"`, "g"), `id="${scoped}"`)
+      .replace(new RegExp(`url\\(#${id}\\)`, "g"), `url(#${scoped})`);
+  }
+  return out;
 }
 
 function escapeHtml(text: string): string {
@@ -253,15 +285,23 @@ function fontFamilyCss(name: "Anton" | "Space Grotesk" | "Inter"): string {
   return '"Inter", sans-serif';
 }
 
-function buildFontFaceCss(): string {
-  return [
+function buildFontFaceCss(brandFonts: ReadonlyArray<CompiledBrandFontRef> = []): string {
+  const rules = [
     `@font-face { font-family: "Anton"; font-style: normal; font-weight: 400; font-display: block; src: url("assets/vendor/fonts/anton-latin-400-normal.woff2") format("woff2"); }`,
     `@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500; font-display: block; src: url("assets/vendor/fonts/space-grotesk-latin-500-normal.woff2") format("woff2"); }`,
     `@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 700; font-display: block; src: url("assets/vendor/fonts/space-grotesk-latin-700-normal.woff2") format("woff2"); }`,
     `@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: block; src: url("assets/vendor/fonts/inter-latin-400-normal.woff2") format("woff2"); }`,
     `@font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: block; src: url("assets/vendor/fonts/inter-latin-700-normal.woff2") format("woff2"); }`,
     `@font-face { font-family: "Inter"; font-style: normal; font-weight: 900; font-display: block; src: url("assets/vendor/fonts/inter-latin-900-normal.woff2") format("woff2"); }`,
-  ].join("\n    ");
+  ];
+  for (const bf of brandFonts) {
+    const safeFamily = bf.family.replace(/["'\\]/g, "").trim();
+    if (!safeFamily || !bf.src) continue;
+    rules.push(
+      `@font-face { font-family: "${safeFamily}"; font-style: ${bf.style}; font-weight: ${bf.weight}; font-display: block; src: url("${escapeHtml(bf.src)}") format("${bf.format}"); }`,
+    );
+  }
+  return rules.join("\n    ");
 }
 
 function buildSceneVideoMarkup(
@@ -363,7 +403,11 @@ interface ResolvedOverlayRenderItem {
   overlay: HeroOverlaySpec;
   startSec: number;
   endSec: number;
-  slotLeft: number;
+  alignRight: boolean;
+  alignCenter: boolean;
+  isFeatureBox: boolean;
+  slotLeft?: number;
+  slotRight?: number;
   slotTop: number;
   slotMaxWidth: number;
   headlineFontPx: number;
@@ -381,16 +425,16 @@ function resolveHeroOverlays(
   height: number,
   assets: CompiledMediaAssetRefs,
 ): { items: ResolvedOverlayRenderItem[]; warnings: string[] } {
-  const safeZone = getSafeZoneBounds(width, height);
   const warnings: string[] = [];
   const items: ResolvedOverlayRenderItem[] = [];
-  const isVertical = safeZone.format === "9x16";
+  const isVertical = height > width;
 
   blueprint.heroOverlays.forEach((overlay, idx) => {
     const solved = timeline.scenes[overlay.sceneIndex];
     if (!solved) return;
 
-    const slot = getOverlaySlotBox(overlay.position, safeZone);
+    const anchor = getComponentAnchorBox(overlay.position, overlay.kind, width, height);
+    const isFeatureBox = overlay.kind === "feature_box" || overlay.position === "top_right";
     const domId = `hero-overlay-${idx}`;
     const animId = `hero-overlay-anim-${idx}`;
 
@@ -408,11 +452,12 @@ function resolveHeroOverlays(
     const endSec = round3(Math.min(maxEnd, rawStart + desiredDur));
     const startSec = round3(Math.max(0.15, Math.min(rawStart, endSec - 0.55)));
 
-    const innerTextWidth = Math.max(240, slot.maxWidth - 64);
-    const headlineBase = isVertical ? 58 : 74;
-    const headlineFontPx = fitHeadlineFontSize(overlay.headline, innerTextWidth, headlineBase, 36);
-    const subtextFontPx = isVertical ? 32 : 34;
-    const eyebrowFontPx = 32;
+    const innerTextWidth = Math.max(220, anchor.maxWidth - (isFeatureBox ? 48 : 64));
+    const headlineFontPx = isFeatureBox
+      ? fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 44 : 42, 34)
+      : fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 54 : 66, 34);
+    const subtextFontPx = isFeatureBox ? 28 : isVertical ? 30 : 32;
+    const eyebrowFontPx = isFeatureBox ? (isVertical ? 20 : 18) : isVertical ? 26 : 26;
 
     const sanitized = sanitizeHeroOverlay(overlay, `#${domId} .overlay-custom-slot`);
     for (const reason of sanitized.strippedReasons) {
@@ -431,9 +476,13 @@ function resolveHeroOverlays(
       overlay,
       startSec,
       endSec,
-      slotLeft: slot.left,
-      slotTop: slot.top,
-      slotMaxWidth: slot.maxWidth,
+      alignRight: anchor.alignRight,
+      alignCenter: anchor.alignCenter,
+      isFeatureBox,
+      slotLeft: anchor.left,
+      slotRight: anchor.right,
+      slotTop: anchor.top,
+      slotMaxWidth: anchor.maxWidth,
       headlineFontPx,
       subtextFontPx,
       eyebrowFontPx,
@@ -489,28 +538,34 @@ function buildOverlayMotionScript(item: ResolvedOverlayRenderItem): string[] {
   const exitStart = round3(Math.max(start + enterDur + 0.05, end - exitDur));
 
   const lines: string[] = [];
-  switch (item.overlay.entranceAnimation) {
-    case "slam":
-      lines.push(
-        `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", scale: 1.18, y: -12 }, { opacity: 1, visibility: "visible", scale: 1, y: 0, duration: ${enterDur}, ease: "power4.out" }, ${start});`,
-      );
-      break;
-    case "scale_pop":
-      lines.push(
-        `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", scale: 0.86 }, { opacity: 1, visibility: "visible", scale: 1, duration: ${enterDur}, ease: "back.out(1.4)" }, ${start});`,
-      );
-      break;
-    case "glitch_in":
-      lines.push(
-        `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", x: -18 }, { opacity: 1, visibility: "visible", x: 0, duration: ${enterDur}, ease: "power3.out" }, ${start});`,
-      );
-      break;
-    case "slide_up":
-    default:
-      lines.push(
-        `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", y: 24 }, { opacity: 1, visibility: "visible", y: 0, duration: ${enterDur}, ease: "power3.out" }, ${start});`,
-      );
-      break;
+  if (item.alignRight) {
+    lines.push(
+      `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", x: 28 }, { opacity: 1, visibility: "visible", x: 0, duration: ${enterDur}, ease: "power3.out" }, ${start});`,
+    );
+  } else {
+    switch (item.overlay.entranceAnimation) {
+      case "slam":
+        lines.push(
+          `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", scale: 1.18, y: -12 }, { opacity: 1, visibility: "visible", scale: 1, y: 0, duration: ${enterDur}, ease: "power4.out" }, ${start});`,
+        );
+        break;
+      case "scale_pop":
+        lines.push(
+          `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", scale: 0.86 }, { opacity: 1, visibility: "visible", scale: 1, duration: ${enterDur}, ease: "back.out(1.4)" }, ${start});`,
+        );
+        break;
+      case "glitch_in":
+        lines.push(
+          `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", x: -18 }, { opacity: 1, visibility: "visible", x: 0, duration: ${enterDur}, ease: "power3.out" }, ${start});`,
+        );
+        break;
+      case "slide_up":
+      default:
+        lines.push(
+          `  tl.fromTo(${JSON.stringify(target)}, { opacity: 0, visibility: "visible", y: 24 }, { opacity: 1, visibility: "visible", y: 0, duration: ${enterDur}, ease: "power3.out" }, ${start});`,
+        );
+        break;
+    }
   }
 
   lines.push(
@@ -529,17 +584,35 @@ function buildOverlayMotionScript(item: ResolvedOverlayRenderItem): string[] {
 export function buildCompositionDocument(
   input: BuildCompositionHtmlInput,
 ): BuiltCompositionDocument {
-  const { format, width, height, blueprint, timeline, captionPages, assets, visualTweaks } = input;
+  const {
+    format,
+    width,
+    height,
+    blueprint,
+    timeline,
+    captionPages,
+    assets,
+    visualTweaks,
+    brandKit,
+    burnCaptions,
+  } = input;
+  const renderedCaptionPages = burnCaptions === false ? [] : captionPages;
   const theme = blueprint.theme;
   const groundHex = safeHex(theme.groundHex, "#0B0E14");
   const surfaceHex = safeHex(theme.surfaceHex, "#141925");
   const inkHex = safeHex(theme.inkHex, "#F8FAFC");
   const accentHex = safeHex(theme.accentHex, "#FF4D2D");
   const accentBrightHex = safeHex(theme.accentBrightHex, "#FFD166");
+  const borderColor =
+    brandKit?.themeOverrides.borderHex && /^#[0-9a-fA-F]{3,8}$/.test(brandKit.themeOverrides.borderHex.trim())
+      ? brandKit.themeOverrides.borderHex.trim()
+      : "rgba(248, 250, 252, 0.18)";
+  const cardRadiusPx = Math.round(clamp(brandKit?.themeOverrides.cardRadiusPx ?? 14, 4, 28));
   const scrimOpacity = clamp(visualTweaks?.overlayScrimOpacity ?? 0.78, 0.72, 0.94);
   const vignetteOpacity = clamp(theme.vignetteOpacity ?? 0.22, 0, 0.42);
-  const safeZone = getSafeZoneBounds(width, height);
   const isVertical = format === "9x16";
+  const brandTag = (brandKit?.watermarkTag ?? brandKit?.brandName ?? "").trim();
+  const hasBrandBug = Boolean(brandKit && (brandKit.inlineLogoSvg || assets.brandLogoSrc || brandTag));
 
   const layoutsByScene = timeline.scenes.map((solved) =>
     computeVerticalFrameLayout(solved.scene, solved.clip, width, height),
@@ -567,15 +640,13 @@ export function buildCompositionDocument(
     label: string;
     default: string;
   }> = [
+    { id: "color-ground", type: "color", label: "Ground Color", default: groundHex },
+    { id: "color-ink", type: "color", label: "Ink Color", default: inkHex },
+    { id: "color-accent", type: "color", label: "Brand Accent", default: accentHex },
     { id: "accentColor", type: "color", label: "Accent Color", default: accentHex },
+    { id: "brandTag", type: "string", label: "Brand Tag", default: brandTag || blueprint.title.slice(0, 24) },
     { id: "outroHeadline", type: "string", label: "Outro Headline", default: blueprint.outroCta.headline },
     { id: "outroSubtext", type: "string", label: "Outro Subtext", default: blueprint.outroCta.subtext },
-    ...blueprint.heroOverlays.map((ov, idx) => ({
-      id: `overlay_${idx}_headline`,
-      type: "string" as const,
-      label: `Overlay ${idx + 1} Headline`,
-      default: ov.headline,
-    })),
   ];
 
   // Build scene DOM list and matching HyperShader transition entries.
@@ -654,12 +725,14 @@ export function buildCompositionDocument(
     }
 
     const outroMaxWidth = isVertical
-      ? safeZone.rightLower - safeZone.left
-      : Math.min(1280, safeZone.rightUpper - safeZone.left);
+      ? Math.round(width * (900 / 1080))
+      : Math.round(width * (1080 / 1920));
     const outroLeft = isVertical
-      ? safeZone.left
-      : Math.round((width - outroMaxWidth) / 2);
-    const outroTop = isVertical ? 480 : 300;
+      ? Math.round(width * (90 / 1080))
+      : Math.round(width * (420 / 1920));
+    const outroTop = isVertical
+      ? Math.round(height * (680 / 1920))
+      : Math.round(height * (300 / 1080));
     const outroHeadlinePx = fitHeadlineFontSize(
       blueprint.outroCta.headline,
       outroMaxWidth - 72,
@@ -668,12 +741,23 @@ export function buildCompositionDocument(
     );
     const outroSubPx = isVertical ? 34 : 38;
 
+    const outroLogoSrc = assets.outroBrandLogoSrc ?? assets.brandLogoSrc;
+    const outroBrandHtml = brandKit
+      ? brandKit.inlineLogoSvg
+        ? `\n          <div class="outro-brand-mark" data-layout-ignore>${scopeSvgIds(brandKit.inlineLogoSvg, "outro")}</div>`
+        : outroLogoSrc
+          ? `\n          <img class="outro-brand-logo" src="${escapeHtml(outroLogoSrc)}" alt="" data-layout-ignore />`
+          : brandTag
+            ? `\n          <div class="outro-brand-tag" data-var-text="brandTag" data-layout-ignore>${escapeHtml(brandTag)}</div>`
+            : ""
+      : "";
+
     sceneHtmlBlocks.push(
       [
         `    <div id="scene-outro" class="scene scene-outro" data-track-index="2" data-track-kind="graphics" style="z-index:${10 + timeline.scenes.length};">`,
         `      <div class="outro-backdrop" data-layout-ignore style="background:${groundHex};"></div>`,
         `      <div class="outro-safe-wrap" style="left:${outroLeft}px;top:${outroTop}px;width:${outroMaxWidth}px;">`,
-        `        <div id="outro-card-anim" class="outro-card" style="background:rgba(10,12,18,${scrimOpacity});">`,
+        `        <div id="outro-card-anim" class="outro-card" style="background:rgba(10,12,18,${scrimOpacity});">${outroBrandHtml}`,
         `          <div class="outro-accent-rule" data-layout-ignore></div>`,
         `          <h2 class="outro-headline" data-var-text="outroHeadline" style="font-size:${outroHeadlinePx}px;color:${inkHex};">${escapeHtml(blueprint.outroCta.headline)}</h2>`,
         `          <p class="outro-subtext" data-var-text="outroSubtext" style="font-size:${outroSubPx}px;color:${accentBrightHex};">${escapeHtml(blueprint.outroCta.subtext)}</p>`,
@@ -760,7 +844,7 @@ export function buildCompositionDocument(
 
   const overlayHtmlBlocks = overlayItems.map((item) => {
     const eyebrowHtml = item.overlay.eyebrow
-      ? `\n          <div class="hero-eyebrow" style="font-size:${item.eyebrowFontPx}px;color:${accentBrightHex};">${escapeHtml(item.overlay.eyebrow)}</div>`
+      ? `\n          <div class="hero-eyebrow" data-layout-ignore style="font-size:${item.eyebrowFontPx}px;color:${accentBrightHex};">${escapeHtml(item.overlay.eyebrow)}</div>`
       : "";
     const subtextHtml = item.overlay.subtext
       ? `\n          <p class="hero-subtext" style="font-size:${item.subtextFontPx}px;color:${inkHex};">${escapeHtml(item.overlay.subtext)}</p>`
@@ -768,31 +852,116 @@ export function buildCompositionDocument(
     const badgeHtml = item.badgeSrc
       ? `\n          <img class="overlay-badge" src="${escapeHtml(item.badgeSrc)}" alt="" />`
       : "";
+    const normalizedHeadline = item.overlay.headline.trim().toLowerCase();
+    const isFullCardReplacement = Boolean(
+      item.sanitizedHtml &&
+        (/<h[1-6]\b/i.test(item.sanitizedHtml) ||
+          (normalizedHeadline.length > 0 &&
+            item.sanitizedHtml.toLowerCase().includes(normalizedHeadline))),
+    );
+    const varName = `overlay_${item.overlayIndex}_headline`;
+    const slotPositionCss =
+      item.alignRight && item.slotRight !== undefined
+        ? `right:${item.slotRight}px;top:${item.slotTop}px;max-width:${item.slotMaxWidth}px;`
+        : `left:${item.slotLeft ?? 0}px;top:${item.slotTop}px;max-width:${item.slotMaxWidth}px;`;
+    const allowCornerSafeZone =
+      item.isFeatureBox ||
+      item.overlay.position === "top_right" ||
+      item.overlay.position === "top_left" ||
+      item.overlay.position === "top_center" ||
+      item.overlay.position === "lower_left";
+    const safeZoneAttr = allowCornerSafeZone ? " data-layout-allow-safe-zone" : "";
+    const animClasses = [
+      "hero-overlay-anim",
+      item.isFeatureBox ? "is-feature-box" : "",
+      item.alignRight ? "is-align-right" : "",
+      item.alignCenter ? "is-align-center" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (isFullCardReplacement) {
+      let boundCustomHtml = item.sanitizedHtml;
+      let hasBoundVar = boundCustomHtml.includes(`data-var-text="${varName}"`);
+      if (!hasBoundVar && /<h[1-6]\b/i.test(boundCustomHtml)) {
+        boundCustomHtml = boundCustomHtml.replace(
+          /<(h[1-6])(\b[^>]*)>/i,
+          `<$1 data-var-text="${varName}"$2>`,
+        );
+        hasBoundVar = true;
+      }
+      if (hasBoundVar) {
+        compositionVariables.push({
+          id: varName,
+          type: "string",
+          label: `Overlay ${item.overlayIndex + 1} Headline`,
+          default: item.overlay.headline,
+        });
+      }
+      return [
+        `      <div id="${item.domId}" class="hero-overlay-slot"${safeZoneAttr} style="${slotPositionCss}">`,
+        `        <div id="${item.animId}" class="${animClasses}" style="background:rgba(12,11,16,${scrimOpacity});">${badgeHtml}`,
+        `          <div class="overlay-custom-slot" style="margin-top:0;">${boundCustomHtml}</div>`,
+        `        </div>`,
+        `      </div>`,
+      ].join("\n");
+    }
+
+    compositionVariables.push({
+      id: varName,
+      type: "string",
+      label: `Overlay ${item.overlayIndex + 1} Headline`,
+      default: item.overlay.headline,
+    });
     const customHtml = item.sanitizedHtml
       ? `\n          <div class="overlay-custom-slot">${item.sanitizedHtml}</div>`
       : "";
 
     return [
-      `      <div id="${item.domId}" class="hero-overlay-slot" style="left:${item.slotLeft}px;top:${item.slotTop}px;max-width:${item.slotMaxWidth}px;">`,
-      `        <div id="${item.animId}" class="hero-overlay-anim" style="background:rgba(10,12,18,${scrimOpacity});">${badgeHtml}${eyebrowHtml}`,
-      `          <h1 class="hero-headline" data-var-text="overlay_${item.overlayIndex}_headline" style="font-size:${item.headlineFontPx}px;color:${inkHex};">${escapeHtml(item.overlay.headline)}</h1>${subtextHtml}${customHtml}`,
+      `      <div id="${item.domId}" class="hero-overlay-slot"${safeZoneAttr} style="${slotPositionCss}">`,
+      `        <div id="${item.animId}" class="${animClasses}" style="background:rgba(12,11,16,${scrimOpacity});">${badgeHtml}${eyebrowHtml}`,
+      `          <h1 class="hero-headline" data-var-text="${varName}" style="font-size:${item.headlineFontPx}px;color:${inkHex};">${escapeHtml(item.overlay.headline)}</h1>${subtextHtml}${customHtml}`,
       `        </div>`,
       `      </div>`,
     ].join("\n");
   });
 
-  // Captions layer strictly inside safe zones.
+  // Top-left brand bug (symmetrically balances top-right feature description boxes).
+  const brandBugTopPx = isVertical ? Math.round(height * (148 / 1920)) : Math.round(height * (48 / 1080));
+  const brandBugLeftPx = isVertical ? Math.round(width * (44 / 1080)) : Math.round(width * (56 / 1920));
+  let brandBugHtml = "";
+  if (hasBrandBug && brandKit) {
+    const innerParts: string[] = [];
+    if (brandKit.inlineLogoSvg) {
+      innerParts.push(`<div class="brand-bug-svg" data-layout-ignore>${brandKit.inlineLogoSvg}</div>`);
+    } else if (assets.brandLogoSrc) {
+      innerParts.push(`<img class="brand-bug-logo" src="${escapeHtml(assets.brandLogoSrc)}" alt="" data-layout-ignore />`);
+      if (brandTag) {
+        innerParts.push(`<span class="brand-bug-tag" data-var-text="brandTag" data-layout-ignore>${escapeHtml(brandTag)}</span>`);
+      }
+    } else if (brandTag) {
+      innerParts.push(`<span class="brand-bug-tag" data-var-text="brandTag" data-layout-ignore>${escapeHtml(brandTag)}</span>`);
+    }
+    brandBugHtml = `    <div id="brand-bug" class="brand-bug" data-layout-ignore style="top:${brandBugTopPx}px;left:${brandBugLeftPx}px;">${innerParts.join("")}</div>`;
+  }
+
+  // Organic centered lower-third captions band.
+  const verticalBottomPct = (brandKit?.captions?.verticalBottomPct ?? 20) / 100;
+  const captionBand = getOrganicShortCaptionBand(width, height, verticalBottomPct);
   const bottomDelta = visualTweaks?.captionBottomOffsetDeltaPx ?? 0;
   const captionBottomPx = isVertical
-    ? Math.round(clamp(safeZone.captionBottomPx + bottomDelta, 672, 1180))
-    : Math.round(clamp(safeZone.captionBottomPx + bottomDelta, 80, 240));
-  const captionLeftPx = safeZone.captionLeftPx;
-  const captionMaxWidthPx = safeZone.captionMaxWidthPx;
+    ? Math.round(clamp(captionBand.bottomPx + bottomDelta, 260, 680))
+    : Math.round(clamp(captionBand.bottomPx + bottomDelta, 56, 240));
+  const captionLeftPx = captionBand.leftPx;
+  const captionMaxWidthPx = captionBand.maxWidthPx;
   const emphasisScale = theme.captionStyle === "kinetic_slam" ? 1.06 : 1.04;
+  const captionVariant =
+    brandKit?.captions?.variant ??
+    (theme.captionStyle === "clean_highlight" ? "themed_stroke" : "glass_pill");
 
-  const captionGroupsHtml = captionPages.map((page, idx) => {
+  const captionGroupsHtml = renderedCaptionPages.map((page, idx) => {
     const fontSize = fitCaptionFontSize(page.text, captionMaxWidthPx - 56, {
-      basePx: isVertical ? 52 : 64,
+      basePx: isVertical ? 54 : 62,
       minPx: 36,
       emphasisScale,
       scaleMultiplier: visualTweaks?.captionScaleMultiplier ?? 1,
@@ -803,11 +972,17 @@ export function buildCompositionDocument(
           `<span id="cw-${idx}-${tIdx}" class="caption-word${tok.emphasis ? " is-emphasis" : ""}">${escapeHtml(tok.displayText)}</span>`,
       )
       .join("");
-    return `      <div id="${escapeHtml(page.id)}" class="caption-group" style="font-size:${fontSize}px;"><span class="caption-pill" style="background:rgba(10,12,18,${scrimOpacity});">${wordSpans}</span></div>`;
+    const pillStyleAttr =
+      captionVariant === "themed_stroke"
+        ? ""
+        : captionVariant === "brand_card"
+          ? ` style="background:rgba(16,15,22,${round3(scrimOpacity)});"`
+          : ` style="background:rgba(12,11,16,${round3(Math.min(scrimOpacity, 0.72))});"`;
+    return `      <div id="${escapeHtml(page.id)}" class="caption-group" style="font-size:${fontSize}px;"><span class="caption-pill is-variant-${captionVariant}"${pillStyleAttr}>${wordSpans}</span></div>`;
   });
 
   // Inline TRANSCRIPT array (satisfies HyperFrames `caption_transcript_not_inline`).
-  const inlineTranscript = captionPages.flatMap((page) =>
+  const inlineTranscript = renderedCaptionPages.flatMap((page) =>
     page.tokens.map((tok) => ({
       id: tok.id,
       text: tok.text,
@@ -817,7 +992,7 @@ export function buildCompositionDocument(
   );
 
   // Caption animation data payload for the inline deterministic GSAP script.
-  const captionAnimData = captionPages.map((page, idx) => ({
+  const captionAnimData = renderedCaptionPages.map((page, idx) => ({
     id: page.id,
     start: page.startSec,
     end: page.endSec,
@@ -870,7 +1045,7 @@ export function buildCompositionDocument(
 
   // Caption GSAP block with mandatory hard kill (`caption_exit_missing_hard_kill`).
   const captionScriptBlock =
-    captionPages.length > 0
+    renderedCaptionPages.length > 0
       ? [
           `  var TRANSCRIPT = ${JSON.stringify(inlineTranscript)};`,
           `  var CAPTION_PAGES = ${JSON.stringify(captionAnimData)};`,
@@ -900,6 +1075,26 @@ export function buildCompositionDocument(
   const displayFontCss = fontFamilyCss(theme.displayFont);
   const bodyFontCss = fontFamilyCss(theme.bodyFont);
 
+  const rootCssVars: string[] = [
+    `--color-ground: ${groundHex};`,
+    `--color-surface: ${surfaceHex};`,
+    `--color-ink: ${inkHex};`,
+    `--color-accent: ${accentHex};`,
+    `--color-accent-bright: ${accentBrightHex};`,
+    `--color-border: ${borderColor};`,
+    `--accentColor: ${accentHex};`,
+  ];
+  if (brandKit?.cssVariables) {
+    for (const [k, v] of Object.entries(brandKit.cssVariables)) {
+      if (/^--[A-Za-z0-9_-]+$/.test(k) && v.trim()) {
+        rootCssVars.push(`${k}: ${v.trim()};`);
+      }
+    }
+  }
+  const brandCustomCssBlock = brandKit?.customBrandCss?.trim()
+    ? `    /* Brand Style Kit CSS */\n    ${brandKit.customBrandCss.trim().replace(/\n/g, "\n    ")}`
+    : "";
+
   const html = `<!DOCTYPE html>
 <html lang="en" data-composition-variables='${serializeSingleQuotedJsonAttr(compositionVariables)}'>
 <head>
@@ -907,7 +1102,10 @@ export function buildCompositionDocument(
   <meta name="viewport" content="width=${width}, height=${height}, initial-scale=1.0">
   <title>${escapeHtml(blueprint.title)} (${format})</title>
   <style>
-    ${buildFontFaceCss()}
+    ${buildFontFaceCss(assets.brandFonts)}
+    :root {
+      ${rootCssVars.join("\n      ")}
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: ${width}px;
@@ -1022,12 +1220,62 @@ export function buildCompositionDocument(
     .hero-overlay-anim {
       opacity: 0;
       visibility: hidden;
-      min-block-size: 72px;
-      padding: 20px 28px;
-      border-radius: 16px;
-      border-left: 6px solid var(--accentColor, ${accentHex});
+      min-block-size: 64px;
+      padding: 18px 24px;
+      border-radius: ${cardRadiusPx}px;
+      border: 1px solid var(--color-border, ${borderColor});
+      border-left: 5px solid var(--accentColor, ${accentHex});
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
       overflow-wrap: break-word;
+    }
+    .hero-overlay-anim.is-feature-box {
+      padding: 16px 22px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56);
+    }
+    .hero-overlay-anim.is-align-right {
+      border-left: 1px solid var(--color-border, ${borderColor});
+      border-right: 5px solid var(--accentColor, ${accentHex});
+      text-align: right;
+    }
+    .hero-overlay-anim.is-align-center {
+      text-align: center;
+      border-left: 1px solid var(--color-border, ${borderColor});
+      border-top: 4px solid var(--accentColor, ${accentHex});
+    }
+    .brand-bug {
+      position: absolute;
+      z-index: 240;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: ${Math.min(cardRadiusPx, 12)}px;
+      background: rgba(12, 11, 16, 0.64);
+      border: 1px solid var(--color-border, ${borderColor});
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .brand-bug-svg svg {
+      display: block;
+      height: ${isVertical ? 34 : 36}px;
+      width: auto;
+    }
+    .brand-bug-logo {
+      display: block;
+      height: ${isVertical ? 32 : 34}px;
+      width: auto;
+      object-fit: contain;
+    }
+    .brand-bug-tag {
+      font-family: ${displayFontCss};
+      font-size: ${isVertical ? 22 : 24}px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: ${inkHex};
     }
     .hero-eyebrow {
       font-family: ${bodyFontCss};
@@ -1091,10 +1339,32 @@ export function buildCompositionDocument(
     .caption-pill {
       display: inline-block;
       max-width: 100%;
-      padding: 14px 24px;
-      border-radius: 16px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      padding: 12px 24px;
+      border-radius: ${cardRadiusPx}px;
+      border: 1px solid var(--color-border, ${borderColor});
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
       overflow-wrap: break-word;
+    }
+    .caption-pill.is-variant-themed_stroke {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      padding: 4px 10px;
+      paint-order: stroke fill;
+      -webkit-text-stroke: 3px rgba(8, 10, 16, 0.92);
+      text-shadow: 0 4px 18px rgba(0, 0, 0, 0.88), 0 1px 3px rgba(0, 0, 0, 0.95);
+    }
+    .caption-pill.is-variant-glass_pill {
+      border-radius: 999px;
+      padding: 10px 26px;
+      border: 1px solid var(--color-border, ${borderColor});
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+    .caption-pill.is-variant-brand_card {
+      border-radius: ${cardRadiusPx}px;
+      padding: 12px 24px;
+      border: 2px solid var(--accentColor, ${accentHex});
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
     }
     .caption-word {
       display: inline-block;
@@ -1102,7 +1372,7 @@ export function buildCompositionDocument(
       transform-origin: 50% 60%;
     }
     .caption-word + .caption-word {
-      margin-inline-start: 0.14em;
+      margin-inline-start: 0.16em;
     }
     .scene-outro .outro-backdrop {
       position: absolute;
@@ -1128,6 +1398,31 @@ export function buildCompositionDocument(
       background: var(--accentColor, ${accentHex});
       margin: 0 auto 24px auto;
     }
+    .outro-brand-mark {
+      display: flex;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+    .outro-brand-mark svg {
+      height: ${isVertical ? 48 : 54}px;
+      width: auto;
+    }
+    .outro-brand-logo {
+      display: block;
+      height: ${isVertical ? 48 : 54}px;
+      width: auto;
+      margin: 0 auto 18px auto;
+      object-fit: contain;
+    }
+    .outro-brand-tag {
+      font-family: ${displayFontCss};
+      font-size: ${isVertical ? 26 : 28}px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--accentColor, ${accentHex});
+      margin-bottom: 14px;
+    }
     .outro-headline {
       font-family: ${displayFontCss};
       font-weight: 700;
@@ -1143,6 +1438,7 @@ export function buildCompositionDocument(
       text-wrap: pretty;
       overflow-wrap: break-word;
     }
+${brandCustomCssBlock}
 ${customOverlayCssBlocks.length > 0 ? `    /* Sanitized Director Overlay CSS */\n    ${customOverlayCssBlocks.join("\n    ")}` : ""}
   </style>
 </head>
@@ -1153,7 +1449,7 @@ ${sceneHtmlBlocks.join("\n")}
 ${audioBlocks.join("\n")}
     <div class="atmo-vignette" data-layout-ignore></div>
     <div class="timeline-progress-track" data-layout-ignore><div id="timeline-progress-fill" data-layout-ignore></div></div>
-    <div id="overlay-layer" data-track-index="2" data-track-kind="graphics">
+${brandBugHtml ? `${brandBugHtml}\n` : ""}    <div id="overlay-layer" data-track-index="2" data-track-kind="graphics">
 ${overlayHtmlBlocks.join("\n")}
     </div>
     <div id="caption-layer" data-track-index="3" data-track-kind="captions">

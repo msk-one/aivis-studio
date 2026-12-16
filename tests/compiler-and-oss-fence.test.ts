@@ -3,11 +3,24 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  applyBrandKitToBlueprint,
+  formatBrandKitSummary,
+  loadBrandStyleKit,
+} from "../src/brand/index.js";
+import {
   applyBlueprintPatch,
   compileDualHyperFramesProjects,
   sanitizeOverlayCss,
   sanitizeOverlayHtml,
 } from "../src/compiler/index.js";
+import {
+  buildSubtitleCuesFromWords,
+  formatSrtSubtitles,
+  formatSrtTimestamp,
+  formatVttSubtitles,
+  formatVttTimestamp,
+  writeSubtitleSidecars,
+} from "../src/publish/index.js";
 import {
   ALLOWED_OSS_COMMANDS,
   HEYGEN_HYPERFRAMES_COMMANDS,
@@ -476,19 +489,25 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
       expect(html).toContain('data-composition-id="main"');
       expect(html).toContain('window.__timelines["main"] = tl;');
       expect(html).toContain("HyperShader.init(");
-      expect(html).toContain('tl.set(groupEl, { opacity: 0, visibility: "hidden" }, group.end);');
       expect(html).not.toContain("crossorigin");
       expect(html).toContain("</video>");
       expect(html).toContain("</audio>");
     }
 
-    // 9:16 HTML has all 3 framing modes and safe-zone caption bounds (bottom >= 672px, width <= 660px)
+    // 9:16 HTML has all 3 framing modes, organic centered lower-third captions, and mandatory hard kill
     const verticalHtml = readFileSync(compiled.vertical.indexHtmlPath, "utf-8");
     expect(verticalHtml).toContain("split-facecam-slot");
     expect(verticalHtml).toContain("cinema-hud-card");
-    expect(verticalHtml).toContain("left: 120px;");
-    expect(verticalHtml).toContain("width: 660px;");
-    expect(verticalHtml).toContain("bottom: 684px;");
+    expect(verticalHtml).toContain('tl.set(groupEl, { opacity: 0, visibility: "hidden" }, group.end);');
+    expect(verticalHtml).toContain("left: 84px;");
+    expect(verticalHtml).toContain("width: 912px;");
+    expect(verticalHtml).toContain("bottom: 384px;");
+
+    // 16:9 HTML leaves captions unburned by default while retaining captionPages for .srt sidecars
+    const landscapeHtml = readFileSync(compiled.landscape.indexHtmlPath, "utf-8");
+    expect(landscapeHtml).toContain("var TRANSCRIPT = [];");
+    expect(landscapeHtml).not.toContain('class="caption-group"');
+    expect(compiled.landscape.captionPages.length).toBeGreaterThan(0);
 
     // Run real local HyperFrames OSS CLI linter against BOTH compiled projects!
     const runner = createOssHyperFramesRunner(config);
@@ -910,5 +929,395 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
     expect(lint16x9.errorCount, `16x9 lint errors: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
     expect(lint16x9.warningCount, `16x9 lint warnings: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
     expect(lint16x9.passed, `16x9 lint raw: ${lint16x9.rawOutput}`).toBe(true);
+  }, 60_000);
+});
+
+describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX protection", () => {
+  it("loadBrandStyleKit('examples/brands/obmp') loads OB:MP hex palette, CSS vars, SVG logo, and guidelines", async () => {
+    const obmpDir = join(REPO_ROOT, "examples", "brands", "obmp");
+    const kit = await loadBrandStyleKit(obmpDir);
+
+    expect(kit.brandName).toBe("OB:MP");
+    expect(kit.watermarkTag).toBe("OB:MP");
+    expect(kit.themeOverrides.groundHex).toBe("#0C0B0E");
+    expect(kit.themeOverrides.surfaceHex).toBe("#17151C");
+    expect(kit.themeOverrides.inkHex).toBe("#F3EAD8");
+    expect(kit.themeOverrides.accentHex).toBe("#D4AF63");
+    expect(kit.themeOverrides.accentBrightHex).toBe("#F5D78E");
+    expect(kit.themeOverrides.borderHex).toBe("#3D3428");
+    expect(kit.themeOverrides.displayFont).toBe("Space Grotesk");
+    expect(kit.themeOverrides.bodyFont).toBe("Inter");
+    expect(kit.themeOverrides.captionStyle).toBe("clean_highlight");
+    expect(kit.captions?.burnIn9x16).toBe(true);
+    expect(kit.captions?.burnIn16x9).toBe(false);
+    expect(kit.captions?.verticalBottomPct).toBe(20);
+    expect(kit.captions?.variant).toBe("themed_stroke");
+
+    expect(kit.cssVariables["--obmp-bg"]).toBe("#0C0B0E");
+    expect(kit.cssVariables["--obmp-gold"]).toBe("#D4AF63");
+    expect(kit.cssVariables["--obmp-border"]).toBe("#3D3428");
+
+    expect(kit.logoAssetPath).toContain("logo.svg");
+    expect(kit.inlineLogoSvg).toBeDefined();
+    expect(kit.inlineLogoSvg).toContain("<svg");
+    expect(kit.inlineLogoSvg).not.toMatch(/<script|\bon[a-z]+\s*=/i);
+
+    expect(kit.editorialGuidelines).toContain("OB:MP");
+    expect(kit.editorialGuidelines).toContain("#D4AF63");
+    expect(kit.editorialGuidelines.length).toBeLessThanOrEqual(2500);
+
+    const summary = formatBrandKitSummary(kit);
+    expect(summary).toContain("OB:MP");
+    expect(summary).toContain("#D4AF63");
+
+    // Also verify single-file CSS loading & sanitization
+    const singleCssDir = createTempDir("aivis-brand-single-");
+    const singleCssPath = join(singleCssDir, "custom.css");
+    writeFileSync(
+      singleCssPath,
+      `
+        @import url("https://evil.example/font.css");
+        :root {
+          --bg: #101014;
+          --surface: #1A1A22;
+          --ink: #FAFAFA;
+          --accent: #33AAFF;
+          --highlight: #77CCFF;
+        }
+        .card { position: fixed; border-radius: 12px; background-image: url("https://evil.example/bg.png"); }
+      `,
+      "utf-8",
+    );
+    const cssKit = await loadBrandStyleKit(singleCssPath);
+    expect(cssKit.themeOverrides.groundHex).toBe("#101014");
+    expect(cssKit.themeOverrides.accentHex).toBe("#33AAFF");
+    expect(cssKit.themeOverrides.accentBrightHex).toBe("#77CCFF");
+    expect(cssKit.customBrandCss).not.toContain("@import");
+    expect(cssKit.customBrandCss).not.toContain("https://");
+    expect(cssKit.customBrandCss).not.toContain("position: fixed");
+    expect(cssKit.customBrandCss).toContain("border-radius: 12px");
+  });
+
+  it("formatSrtSubtitles, formatVttSubtitles, and writeSubtitleSidecars produce valid monotonic UTF-8 sidecars", async () => {
+    expect(formatSrtTimestamp(0)).toBe("00:00:00,000");
+    expect(formatSrtTimestamp(65.432)).toBe("00:01:05,432");
+    expect(formatVttTimestamp(3661.5)).toBe("01:01:01.500");
+
+    const words = [
+      { id: "w0", text: "Multiplayer", startSec: 0.2, endSec: 0.6 },
+      { id: "w1", text: "Oblivion", startSec: 0.62, endSec: 1.05 },
+      { id: "w2", text: "works!", startSec: 1.08, endSec: 1.45 },
+      { id: "w3", text: "Build", startSec: 2.0, endSec: 2.3 },
+      { id: "w4", text: "castles", startSec: 2.32, endSec: 2.75 },
+      { id: "w5", text: "together.", startSec: 2.78, endSec: 3.3 },
+    ];
+
+    const cues = buildSubtitleCuesFromWords(words, { maxWordsPerCue: 4, maxCharsPerCue: 32 });
+    expect(cues).toHaveLength(2);
+    expect(cues[0]!.text).toBe("Multiplayer Oblivion works!");
+    expect(cues[1]!.text).toBe("Build castles together.");
+    expect(cues[0]!.endSec).toBeLessThanOrEqual(cues[1]!.startSec);
+
+    const srt = formatSrtSubtitles(cues);
+    expect(srt).toContain("1\n00:00:00,200 --> 00:00:01,450\nMultiplayer Oblivion works!");
+    expect(srt).toContain("2\n00:00:02,000 --> 00:00:03,300\nBuild castles together.");
+
+    const vtt = formatVttSubtitles(cues);
+    expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(vtt).toContain("00:00:00.200 --> 00:00:01.450");
+
+    const outDir = createTempDir("aivis-subtitles-");
+    const sidecars = await writeSubtitleSidecars({
+      publishDir: outDir,
+      words,
+      maxDurationSec: 5,
+    });
+    expect(sidecars.subtitlesSrtPath && existsSync(sidecars.subtitlesSrtPath)).toBe(true);
+    expect(sidecars.subtitles16x9SrtPath && existsSync(sidecars.subtitles16x9SrtPath)).toBe(true);
+    expect(sidecars.subtitles9x16SrtPath && existsSync(sidecars.subtitles9x16SrtPath)).toBe(true);
+    expect(sidecars.subtitlesVttPath && existsSync(sidecars.subtitlesVttPath)).toBe(true);
+
+    const rawBytes = readFileSync(sidecars.subtitlesSrtPath!);
+    // UTF-8 without BOM
+    expect(rawBytes[0]).not.toBe(0xef);
+    expect(rawBytes.toString("utf8")).toContain("Multiplayer Oblivion works!");
+  });
+
+  it("compiles OB:MP brand kit with unburned 16x9, centered lower-third 9x16 captions, top-right feature box, VFX protection, and passes live hyperframes lint", async () => {
+    const workDir = createTempDir("aivis-studio-obmp-");
+    const runDir = join(workDir, "run");
+    const clip1Path = join(workDir, "clip_01.mp4");
+    const clip2Path = join(workDir, "clip_02.mp4");
+    writeFileSync(clip1Path, Buffer.from("fake-mp4-1"));
+    writeFileSync(clip2Path, Buffer.from("fake-mp4-2"));
+
+    const makeClip = (id: string, rank: number): CatalogClip => ({
+      clip_id: id,
+      rank,
+      source_file_id: `src_${rank}`,
+      source_filename: `obmp_${rank}.mp4`,
+      source_subfolder: "raw",
+      source_relative_path: `raw/obmp_${rank}.mp4`,
+      detected_game_title: "Oblivion Multiplayer",
+      clip_relpath: `clips/${id}.mp4`,
+      source_cut_start_sec: 0,
+      source_action_start_sec: 1,
+      source_peak_sec: 3,
+      source_action_end_sec: 5,
+      source_cut_end_sec: 6,
+      clip_duration_sec: 6.0,
+      handle_pre_sec: 1.0,
+      handle_post_sec: 1.0,
+      in_clip_action_start_sec: 1.0,
+      in_clip_peak_sec: 3.0,
+      in_clip_action_end_sec: 5.0,
+      headline: `OB:MP Beat ${rank}`,
+      visual_description: "Co-op keep building in Cyrodiil",
+      scenario_fit_rationale: "Showcase multiplayer sync",
+      editorial_hook_tags: ["co-op"],
+      pacing_curve: "escalating",
+      transcript: [],
+      notable_sound_cues: [],
+      continuity_tags: {},
+      focal_region_9x16: {
+        center_x_norm: 0.5,
+        center_y_norm: 0.5,
+        recommended_crop_width_norm: 0.34,
+        has_facecam: false,
+        facecam_box_norm: null,
+        critical_hud_notes: "Left build toolbar",
+        reframing_advice: "Keep build center framed",
+      },
+      audio_tracks: [],
+      scores: {
+        composite_score: 91,
+        scenario_relevance: 92,
+        virality_potential: 90,
+        hook_strength_first_2s: 90,
+        visual_clarity: 91,
+        audio_reaction_energy: 88,
+        mean_confidence: 0.92,
+      },
+      source_verified_complete: true,
+    });
+
+    const bundle: ResolvedStage1Bundle = {
+      manifestPath: join(workDir, "manifest.json"),
+      bundleRootDir: workDir,
+      manifest: {
+        schema_version: "1.0.0",
+        run_id: "test_obmp",
+        created_at_utc: "2026-12-16T00:00:00Z",
+        drive_root_folder_id: "local",
+        scenario_prompt: "OB:MP multiplayer showcase",
+        deep_scan_used: false,
+        total_source_videos: 1,
+        all_videos_verified_100_percent: true,
+        clips: [makeClip("clip_01", 1), makeClip("clip_02", 2)],
+      },
+      resolvedClipPaths: { clip_01: clip1Path, clip_02: clip2Path },
+    };
+
+    const brandKit = await loadBrandStyleKit(join(REPO_ROOT, "examples", "brands", "obmp"));
+
+    const rawBlueprint: EditBlueprint = {
+      schemaVersion: "1.0.0",
+      title: "OB:MP Co-Op Keep Showcase",
+      hookOneLiner: "Real-time multiplayer building in Cyrodiil.",
+      narrativeGoal: "Highlight live multiplayer sync.",
+      directorModel: "gemini-4-carbon",
+      fps: 30,
+      targetDurationSec: 10,
+      theme: {
+        groundHex: "#0B0E14",
+        surfaceHex: "#141925",
+        inkHex: "#F8FAFC",
+        accentHex: "#FF4D2D",
+        accentBrightHex: "#FFD166",
+        displayFont: "Anton",
+        bodyFont: "Inter",
+        captionStyle: "pill_karaoke",
+        vignetteOpacity: 0.22,
+        grainOpacity: 0.04,
+      },
+      useVoiceover: true,
+      voiceName: "Kore",
+      useBgm: false,
+      bgmPrompt: "",
+      bgmTargetBpm: 110,
+      bgmBaseVolume: 0.2,
+      useGraphicOverlays: true,
+      scenes: [
+        {
+          sceneId: "scene_01",
+          clipId: "clip_01",
+          trimStartSec: 1.0,
+          durationSec: 3.5,
+          playbackRate: 1.0,
+          peakOffsetInSceneSec: 1.6,
+          beatLabel: "Live Sync",
+          verticalMode: "focal_crop",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.5,
+          peakPunchZoom: 1.06,
+          gameplayVolume: 0.8,
+          transitionOut: { shader: "whip-pan", durationSec: 0.4, sfx: "none" },
+          peakSfx: "none",
+        },
+        {
+          sceneId: "scene_02",
+          clipId: "clip_02",
+          trimStartSec: 1.0,
+          durationSec: 3.5,
+          playbackRate: 1.0,
+          peakOffsetInSceneSec: 1.8,
+          beatLabel: "Co-op Raid",
+          verticalMode: "focal_crop",
+          focalCenterXNorm: 0.5,
+          focalCenterYNorm: 0.5,
+          peakPunchZoom: 1.05,
+          gameplayVolume: 0.8,
+          transitionOut: { shader: "none", durationSec: 0, sfx: "none" },
+          peakSfx: "none",
+        },
+      ],
+      voiceoverSegments: [],
+      heroOverlays: [
+        {
+          id: "ov_feat",
+          sceneIndex: 0,
+          startInSceneSec: 0.25,
+          durationSec: 2.2,
+          kind: "feature_box",
+          position: "top_right",
+          eyebrow: "LIVE CO-OP SYNC",
+          headline: "SHARED KEEP BUILDER",
+          subtext: "Every stone syncs across players instantly",
+          entranceAnimation: "slide_up",
+        },
+      ],
+      graphicBadges: [],
+      outroCta: {
+        headline: "JOIN THE OB:MP PLAYTEST",
+        subtext: "Link in description",
+        durationSec: 2.2,
+      },
+      briefMarkdown: "# Brief",
+      storyboardMarkdown: "# Storyboard",
+      scriptMarkdown: "# Script",
+    };
+
+    const brandedBlueprint = applyBrandKitToBlueprint(rawBlueprint, brandKit);
+    expect(brandedBlueprint.theme.accentHex).toBe("#D4AF63");
+    expect(brandedBlueprint.theme.groundHex).toBe("#0C0B0E");
+    expect(rawBlueprint.theme.accentHex).toBe("#FF4D2D");
+
+    // VFX protection: stripping every non-final transition shader to "none" must preserve existing shaders
+    const vfxProtected = applyBlueprintPatch(brandedBlueprint, {
+      rationale: "Attempt blanket transition strip",
+      sceneOverrides: [{ sceneId: "scene_01", transitionShader: "none" }],
+    });
+    expect(vfxProtected.scenes[0]!.transitionOut.shader).toBe("whip-pan");
+
+    const media: SynthesizedMediaBundle = {
+      voiceClips: [],
+      bgmPath: null,
+      bgmDurationSec: 0,
+      badgeAssetPaths: {},
+      sfxPaths: {
+        whoosh_fast: "",
+        whoosh_heavy: "",
+        impact_sub_drop: "",
+        riser_tension: "",
+        glitch_burst: "",
+        ui_pop: "",
+      },
+      masterAudioPath: null,
+      masterAudioDurationSec: 0,
+      allWordsTimeline: [
+        { id: "w0", text: "Oblivion", startSec: 0.3, endSec: 0.7 },
+        { id: "w1", text: "multiplayer", startSec: 0.72, endSec: 1.2 },
+        { id: "w2", text: "synced.", startSec: 1.25, endSec: 1.75 },
+      ],
+    };
+
+    const config = makeConfig();
+    const compiled = await compileDualHyperFramesProjects({
+      blueprint: vfxProtected,
+      bundle,
+      media,
+      runDir,
+      config,
+      brandKit,
+    });
+
+    const verticalHtml = readFileSync(compiled.vertical.indexHtmlPath, "utf-8");
+    const landscapeHtml = readFileSync(compiled.landscape.indexHtmlPath, "utf-8");
+
+    // 16:9 unburned by default, 9:16 burned & centered in lower-third with themed_stroke
+    expect(landscapeHtml).toContain("var TRANSCRIPT = [];");
+    expect(landscapeHtml).not.toContain('class="caption-group"');
+    expect(compiled.landscape.captionPages.length).toBeGreaterThan(0);
+
+    expect(verticalHtml).toContain('class="caption-pill is-variant-themed_stroke"');
+    expect(verticalHtml).toContain("left: 84px;");
+    expect(verticalHtml).toContain("width: 912px;");
+    expect(verticalHtml).toContain("bottom: 384px;");
+    expect(verticalHtml).toContain("margin-inline-start: 0.16em;");
+
+    // Top-right feature box placement, safe-zone opt-in & right accent bar
+    expect(landscapeHtml).toContain("right:56px;top:48px;max-width:470px;");
+    expect(verticalHtml).toContain("right:44px;top:148px;max-width:560px;");
+    expect(landscapeHtml).toContain('class="hero-overlay-slot" data-layout-allow-safe-zone');
+    expect(verticalHtml).toContain('class="hero-overlay-slot" data-layout-allow-safe-zone');
+    expect(landscapeHtml).toContain("is-feature-box is-align-right");
+    expect(landscapeHtml).toContain("border-right: 5px solid var(--accentColor, #D4AF63);");
+
+    // Top-left brand bug + centered outro + Studio variables
+    expect(landscapeHtml).toContain('id="brand-bug" class="brand-bug" data-layout-ignore style="top:48px;left:56px;"');
+    expect(verticalHtml).toContain('id="brand-bug" class="brand-bug" data-layout-ignore style="top:148px;left:44px;"');
+    expect(verticalHtml).toContain('style="left:90px;top:680px;width:900px;"');
+    expect(landscapeHtml).toContain('style="left:420px;top:300px;width:1080px;"');
+    expect(landscapeHtml).toContain('"id":"color-ground"');
+    expect(landscapeHtml).toContain('"id":"brandTag"');
+    expect(landscapeHtml).toContain("--obmp-gold: #D4AF63;");
+
+    // Live HyperFrames OSS linter passes with 0 errors and 0 warnings
+    const runner = createOssHyperFramesRunner(config);
+    const lint9x16 = await runner.lint(compiled.vertical.projectDir);
+    const lint16x9 = await runner.lint(compiled.landscape.projectDir);
+    expect(lint9x16.errorCount, `9x16 lint errors: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
+    expect(lint9x16.warningCount, `9x16 lint warnings: ${JSON.stringify(lint9x16.findings)}`).toBe(0);
+    expect(lint16x9.errorCount, `16x9 lint errors: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
+    expect(lint16x9.warningCount, `16x9 lint warnings: ${JSON.stringify(lint16x9.findings)}`).toBe(0);
+
+    // Regression: full-card customHtmlFragment replaces default eyebrow/h1/p instead of duplicating them
+    const customCardPatched = applyBlueprintPatch(vfxProtected, {
+      rationale: "Test full-card customHtmlFragment replacement",
+      overlayOverrides: [
+        {
+          id: "ov_feat",
+          customHtmlFragment:
+            "<section class=\"custom-card\"><div>OB:MP</div><h1>SHARED KEEP BUILDER</h1><p>Single card body.</p></section>",
+        },
+      ],
+    });
+    const customRunDir = join(workDir, "run-custom-card");
+    const customCompiled = await compileDualHyperFramesProjects({
+      blueprint: customCardPatched,
+      bundle,
+      media,
+      runDir: customRunDir,
+      config,
+      brandKit,
+    });
+    const customHtml = readFileSync(customCompiled.landscape.indexHtmlPath, "utf-8");
+    expect(customHtml).not.toContain('class="hero-headline"');
+    const overlaySection = customHtml.slice(customHtml.indexOf('id="overlay-layer"'));
+    expect(overlaySection.match(/SHARED KEEP BUILDER/g)?.length).toBe(1);
+    expect(customHtml).toContain('data-var-text="overlay_0_headline"');
+    const customLint = await runner.lint(customCompiled.landscape.projectDir);
+    expect(customLint.errorCount, `custom card lint errors: ${JSON.stringify(customLint.findings)}`).toBe(0);
+    expect(customLint.warningCount, `custom card lint warnings: ${JSON.stringify(customLint.findings)}`).toBe(0);
   }, 60_000);
 });

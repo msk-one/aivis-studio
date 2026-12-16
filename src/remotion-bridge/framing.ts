@@ -1,6 +1,8 @@
 import type {
   AspectFormat,
   CatalogClip,
+  HeroOverlayKind,
+  HeroOverlayPosition,
   ScenePlan,
   VerticalFramingMode,
 } from "../types/core.js";
@@ -40,6 +42,21 @@ export interface PixelBox {
   width: number;
   height: number;
   borderRadiusPx: number;
+}
+
+export interface OrganicCaptionBand {
+  leftPx: number;
+  maxWidthPx: number;
+  bottomPx: number;
+}
+
+export interface ComponentAnchorBox {
+  alignRight: boolean;
+  alignCenter: boolean;
+  left?: number;
+  right?: number;
+  top: number;
+  maxWidth: number;
 }
 
 export interface FrameLayoutSpec {
@@ -189,6 +206,167 @@ export function getOverlaySlotBox(
     top: Math.round(640 * scaleY),
     maxWidth,
     maxBottom: safeZone.bottom - Math.round(130 * scaleY),
+  };
+}
+
+/**
+ * Computes the organic centered lower-third caption band for 9:16 shorts and 16:9 landscape.
+ * - On 9:16 (1080x1920): horizontally centered (`leftPx: 84`, `maxWidthPx: 912`), `bottomPx` at
+ *   `clamp(verticalBottomPct, 0.14, 0.30) * height` (default `0.20` -> `384px`).
+ * - On 16:9 (1920x1080): horizontally centered (`leftPx: 192`, `maxWidthPx: 1536`, `bottomPx: 76`).
+ */
+export function getOrganicShortCaptionBand(
+  width: number,
+  height: number,
+  verticalBottomPct = 0.2,
+): OrganicCaptionBand {
+  const isVertical = height > width;
+  if (isVertical) {
+    const leftPx = Math.round(width * (84 / 1080));
+    const maxWidthPx = width - leftPx * 2;
+    const clampedPct = clamp(
+      Number.isFinite(verticalBottomPct) ? verticalBottomPct : 0.2,
+      0.14,
+      0.3,
+    );
+    const bottomPx = Math.round(height * clampedPct);
+    return { leftPx, maxWidthPx, bottomPx };
+  }
+
+  const leftPx = Math.round(width * (192 / 1920));
+  const maxWidthPx = width - leftPx * 2;
+  const bottomPx = Math.round(height * (76 / 1080));
+  return { leftPx, maxWidthPx, bottomPx };
+}
+
+/**
+ * Computes anchored component placement for hero overlays and HUD feature boxes across 16:9 & 9:16.
+ * Anchors `top_right` (and `feature_box` on `top_safe`, or `hook_title` on `top_safe` in 16:9)
+ * cleanly into the top-right HUD corner so left-side game menus remain unobstructed.
+ */
+export function getComponentAnchorBox(
+  position: HeroOverlayPosition,
+  kind: HeroOverlayKind | undefined,
+  width: number,
+  height: number,
+): ComponentAnchorBox {
+  const isVertical = height > width;
+  const safeZone = getSafeZoneBounds(width, height);
+
+  const useTopRight =
+    position === "top_right" ||
+    (kind === "feature_box" && position === "top_safe") ||
+    (!isVertical && kind === "hook_title" && position === "top_safe");
+
+  if (useTopRight) {
+    if (!isVertical) {
+      return {
+        alignRight: true,
+        alignCenter: false,
+        right: Math.round(width * (56 / 1920)),
+        top: Math.round(height * (48 / 1080)),
+        maxWidth: Math.round(width * (470 / 1920)),
+      };
+    }
+    return {
+      alignRight: true,
+      alignCenter: false,
+      right: Math.round(width * (44 / 1080)),
+      top: Math.round(height * (148 / 1920)),
+      maxWidth: Math.round(width * (560 / 1080)),
+    };
+  }
+
+  if (position === "top_left") {
+    if (!isVertical) {
+      return {
+        alignRight: false,
+        alignCenter: false,
+        left: Math.round(width * (56 / 1920)),
+        top: Math.round(height * (48 / 1080)),
+        maxWidth: Math.round(width * (470 / 1920)),
+      };
+    }
+    return {
+      alignRight: false,
+      alignCenter: false,
+      left: Math.round(width * (44 / 1080)),
+      top: Math.round(height * (148 / 1920)),
+      maxWidth: Math.round(width * (560 / 1080)),
+    };
+  }
+
+  if (position === "top_center" || (isVertical && kind === "hook_title" && position === "top_safe")) {
+    if (!isVertical) {
+      const maxWidth = Math.round(width * (1000 / 1920));
+      return {
+        alignRight: false,
+        alignCenter: true,
+        left: Math.round((width - maxWidth) / 2),
+        top: Math.round(height * (48 / 1080)),
+        maxWidth,
+      };
+    }
+    const maxWidth = Math.round(width * (900 / 1080));
+    return {
+      alignRight: false,
+      alignCenter: true,
+      left: Math.round((width - maxWidth) / 2),
+      top: Math.round(height * (position === "top_center" ? 164 / 1920 : 220 / 1920)),
+      maxWidth,
+    };
+  }
+
+  if (position === "lower_left") {
+    if (!isVertical) {
+      return {
+        alignRight: false,
+        alignCenter: false,
+        left: Math.round(width * (56 / 1920)),
+        top: Math.round(height * (740 / 1080)),
+        maxWidth: Math.round(width * (560 / 1920)),
+      };
+    }
+    return {
+      alignRight: false,
+      alignCenter: false,
+      left: Math.round(width * (64 / 1080)),
+      top: Math.round(height * (1140 / 1920)),
+      maxWidth: Math.round(width * (640 / 1080)),
+    };
+  }
+
+  if (position === "center_safe") {
+    const slot = getOverlaySlotBox("center_safe", safeZone);
+    const maxWidth = isVertical ? Math.round(width * (900 / 1080)) : Math.round(width * (1080 / 1920));
+    return {
+      alignRight: false,
+      alignCenter: true,
+      left: Math.round((width - maxWidth) / 2),
+      top: slot.top,
+      maxWidth,
+    };
+  }
+
+  if (position === "lower_third_safe") {
+    const slot = getOverlaySlotBox("lower_third_safe", safeZone);
+    return {
+      alignRight: false,
+      alignCenter: false,
+      left: slot.left,
+      top: slot.top,
+      maxWidth: slot.maxWidth,
+    };
+  }
+
+  // Generic `top_safe` fallback.
+  const slot = getOverlaySlotBox("top_safe", safeZone);
+  return {
+    alignRight: false,
+    alignCenter: false,
+    left: slot.left,
+    top: slot.top,
+    maxWidth: slot.maxWidth,
   };
 }
 

@@ -1,8 +1,13 @@
 import type { CompiledProjectInfo } from "../types/core.js";
 
-const MIN_SNAPSHOT_COUNT = 6;
-const MAX_SNAPSHOT_COUNT = 8;
+const DEFAULT_MAX_SNAPSHOT_COUNT = 4;
+const ABSOLUTE_MAX_SNAPSHOT_COUNT = 8;
 const MIN_GAP_SEC = 0.2;
+
+export interface SnapshotPlanOptions {
+  /** Target maximum number of snapshot frames to sample (defaults to 4 key moments). */
+  maxFrames?: number;
+}
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -17,19 +22,24 @@ function isDistinct(candidate: number, existing: number[], minGap: number): bool
 }
 
 /**
- * Selects 6-8 critical editorial timestamps for visual QA snapshots.
+ * Selects critical editorial timestamps for visual QA snapshots (defaulting to 4 lean key moments:
+ * hook ~0.6s, mid-scene/transition, climax peak, and outro; expandable up to 8 via `options.maxFrames`).
  *
  * Timestamps are clamped to `[0.25, totalDurationSec - 0.25]` (or safely
- * narrowed for ultra-short compositions) and cover:
- *  1. Hook opening (~0.5s)
- *  2. Early caption page midpoint
- *  3. Scene transition midpoint
- *  4. Master peak climax (`masterPeakSec` of top-scoring scene)
- *  5. Secondary scene peak / midpoint
- *  6. Late-stage transition or caption page
- *  7. Outro CTA card near the end
+ * narrowed for ultra-short compositions).
  */
-export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] {
+export function buildSnapshotTimestamps(
+  project: CompiledProjectInfo,
+  options: SnapshotPlanOptions = {},
+): number[] {
+  const targetCount = Math.max(
+    1,
+    Math.min(
+      ABSOLUTE_MAX_SNAPSHOT_COUNT,
+      Math.round(options.maxFrames ?? DEFAULT_MAX_SNAPSHOT_COUNT),
+    ),
+  );
+
   const total = Number.isFinite(project.totalDurationSec) && project.totalDurationSec > 0
     ? project.totalDurationSec
     : 1.0;
@@ -49,34 +59,7 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
     candidates.push(clampT(t));
   };
 
-  // 1. Hook opening (0.5s)
-  pushCandidate(0.5);
-
-  // 2. Early caption page midpoint (prefer first caption page after hook)
-  const earlyCaption =
-    project.captionPages.find((p) => p.endSec > 0.75) ?? project.captionPages[0];
-  if (earlyCaption) {
-    pushCandidate((earlyCaption.startSec + earlyCaption.endSec) / 2);
-  } else {
-    pushCandidate(total * 0.16);
-  }
-
-  // 3. First scene transition midpoint
-  const transitions = project.solvedScenes
-    .map((s) => s.transitionOut)
-    .filter((tr): tr is NonNullable<typeof tr> => tr !== null && tr.shader !== "none");
-
-  const firstTransition = transitions[0];
-  if (firstTransition) {
-    pushCandidate(firstTransition.startSec + firstTransition.durationSec / 2);
-  } else if (project.solvedScenes.length > 1) {
-    const boundary = project.solvedScenes[0]?.timelineEndSec;
-    pushCandidate(boundary);
-  } else {
-    pushCandidate(total * 0.34);
-  }
-
-  // 4. Master climax peak (`masterPeakSec` of highest-scoring scene)
+  // Identify climax scene (highest composite score) and transitions up front
   let peakScene = project.solvedScenes[0];
   for (const scene of project.solvedScenes) {
     const currentScore = peakScene?.clip?.scores?.composite_score ?? -1;
@@ -85,13 +68,47 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
       peakScene = scene;
     }
   }
+
+  const transitions = project.solvedScenes
+    .map((s) => s.transitionOut)
+    .filter((tr): tr is NonNullable<typeof tr> => tr !== null && tr.shader !== "none");
+
+  // Core 4 key moments (hook ~0.6s, mid-scene, climax-peak, outro)
+  // 1. Hook opening (~0.6s)
+  pushCandidate(0.6);
+
+  // 2. Master climax peak (`masterPeakSec` of highest-scoring scene)
   if (peakScene) {
     pushCandidate(peakScene.masterPeakSec);
   } else {
-    pushCandidate(total * 0.5);
+    pushCandidate(total * 0.62);
   }
 
-  // 5. Secondary scene peak / midpoint (distinct from climax scene)
+  // 3. Mid-scene (first transition midpoint, scene boundary, or mid-timeline)
+  const firstTransition = transitions[0];
+  if (firstTransition) {
+    pushCandidate(firstTransition.startSec + firstTransition.durationSec / 2);
+  } else if (project.solvedScenes.length > 1) {
+    const boundary = project.solvedScenes[0]?.timelineEndSec;
+    pushCandidate(boundary);
+  } else {
+    pushCandidate(total * 0.38);
+  }
+
+  // 4. Outro card near the end
+  pushCandidate(Math.max(minT, total - 0.65));
+
+  // Additional editorial moments when caller requests > 4 frames
+  // 5. Early caption page midpoint (prefer first caption page after hook)
+  const earlyCaption =
+    project.captionPages.find((p) => p.endSec > 0.75) ?? project.captionPages[0];
+  if (earlyCaption) {
+    pushCandidate((earlyCaption.startSec + earlyCaption.endSec) / 2);
+  } else {
+    pushCandidate(total * 0.2);
+  }
+
+  // 6. Secondary scene peak / midpoint (distinct from climax scene)
   const secondaryScene =
     project.solvedScenes.find((s) => s.sceneIndex !== peakScene?.sceneIndex) ??
     project.solvedScenes[Math.floor(project.solvedScenes.length / 2)];
@@ -102,10 +119,10 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
         : (secondaryScene.timelineStartSec + secondaryScene.timelineEndSec) / 2;
     pushCandidate(secondaryT);
   } else {
-    pushCandidate(total * 0.65);
+    pushCandidate(total * 0.5);
   }
 
-  // 6. Late transition midpoint or late caption page
+  // 7. Late transition midpoint or late caption page
   const secondTransition = transitions[1];
   if (secondTransition) {
     pushCandidate(secondTransition.startSec + secondTransition.durationSec / 2);
@@ -118,24 +135,21 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
     pushCandidate(total * 0.78);
   }
 
-  // 7. Outro card near the end
-  pushCandidate(Math.max(minT, total - 0.65));
-
-  // Deduplicate within MIN_GAP_SEC while respecting priority order
-  const effectiveGap = Math.min(MIN_GAP_SEC, (maxT - minT) / (MIN_SNAPSHOT_COUNT + 1));
+  // Deduplicate within effectiveGap while respecting priority order
+  const effectiveGap = Math.min(MIN_GAP_SEC, (maxT - minT) / (targetCount + 1));
   const selected: number[] = [];
   for (const t of candidates) {
-    if (selected.length >= MAX_SNAPSHOT_COUNT) break;
+    if (selected.length >= targetCount) break;
     if (isDistinct(t, selected, effectiveGap)) {
       selected.push(t);
     }
   }
 
-  // Pad evenly across [minT, maxT] if fewer than 6 unique points were found
-  if (selected.length < MIN_SNAPSHOT_COUNT) {
+  // Pad evenly across [minT, maxT] if fewer than targetCount unique points were found
+  if (selected.length < targetCount) {
     const span = maxT - minT;
-    const gridSlots = MIN_SNAPSHOT_COUNT + 2;
-    for (let i = 1; i <= gridSlots && selected.length < MIN_SNAPSHOT_COUNT; i++) {
+    const gridSlots = targetCount + 2;
+    for (let i = 1; i <= gridSlots && selected.length < targetCount; i++) {
       const probe = clampT(minT + (span * i) / (gridSlots + 1));
       if (isDistinct(probe, selected, effectiveGap)) {
         selected.push(probe);
@@ -143,10 +157,10 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
     }
   }
 
-  // If still fewer than 6 (very short timeline), relax gap slightly to guarantee coverage
-  if (selected.length < MIN_SNAPSHOT_COUNT && maxT - minT >= 0.3) {
-    const step = (maxT - minT) / (MIN_SNAPSHOT_COUNT - 1);
-    for (let i = 0; i < MIN_SNAPSHOT_COUNT && selected.length < MIN_SNAPSHOT_COUNT; i++) {
+  // If still fewer than targetCount (very short timeline), relax gap slightly to guarantee coverage
+  if (selected.length < targetCount && targetCount > 1 && maxT - minT >= 0.3) {
+    const step = (maxT - minT) / (targetCount - 1);
+    for (let i = 0; i < targetCount && selected.length < targetCount; i++) {
       const probe = clampT(minT + step * i);
       if (isDistinct(probe, selected, 0.03)) {
         selected.push(probe);
@@ -155,5 +169,5 @@ export function buildSnapshotTimestamps(project: CompiledProjectInfo): number[] 
   }
 
   selected.sort((a, b) => a - b);
-  return selected.slice(0, MAX_SNAPSHOT_COUNT);
+  return selected.slice(0, targetCount);
 }
