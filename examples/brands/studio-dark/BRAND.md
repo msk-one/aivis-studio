@@ -20,15 +20,23 @@ captions:
   verticalBottomPct: 20
 ---
 
-# Studio Dark — Starter Brand & Editorial Style Kit
+# Studio Dark
 
-An offline-safe starter Brand Style Kit demonstrating how to theme **AIVIS Studio** compositions using Markdown frontmatter (`BRAND.md` / `frame.md`), CSS custom properties (`tokens.css`), and an inline SVG crest (`logo.svg`).
+This starter kit pairs a dark background with warm gold accents. The block above sets the fonts, colors and caption defaults. The folder also contains `tokens.css` and a crest in `logo.svg`.
 
-## Visual Identity & Layout Rules
-- **Palette**: Dark obsidian ground (`#0C0B0E`), raised slate cards (`#17151C`), warm parchment ink (`#F3EAD8`), and warm gold accents (`#D4AF63` / `#F5D78E`) bordered with subtle bronze (`#3D3428`).
-- **Framing Balance**: Keep the top-left corner reserved for the compact `STUDIO` crest bug and anchor selective feature callout chips cleanly in the **top-right corner** so left-side game UI stays clear.
-- **Concise Callouts**: Keep feature chips to 2–4 word headlines and omit prose subtext unless surfacing a concrete metric.
-- **Captions**:
-  - `9:16` vertical (Shorts / TikTok / Reels): Burn in `themed_stroke` lower-third captions centered horizontally around `20%` from the bottom edge, highlighting the active spoken word in `#F5D78E`.
-  - `16:9` landscape (YouTube / Reddit): Leave the video frame clean without burned-in captions; always deliver `.srt` and `.vtt` closed-caption sidecars.
-- **Motion & Tone**: Confident, showcase-first pacing — open on action at Frame 0, pair speed ramps with motivated WebGL transitions, and end on a centered branded outro card.
+## Frame the shot
+
+Keep the `STUDIO` crest in the top left unless it covers the scoreboard or controls. Give the game interface priority. Use the top right for a label that names the feature on screen. Use two to four words. Add a second line only for a specific number or measurement. Leave room for captions near the bottom.
+
+Use `#0C0B0E` for the background, `#17151C` for cards and `#F3EAD8` for text. The gold accents are `#D4AF63` and `#F5D78E`. Use `#3D3428` for borders.
+
+## Caption each format
+
+`captionStyle` sets the word emphasis. This kit uses `clean_highlight`. The `captions.variant` setting selects the outlined `themed_stroke` treatment.
+
+- **9:16** uses `themed_stroke` captions, centered about 20% above the bottom edge. Highlight the current word in `#F5D78E`.
+- **16:9** keeps captions out of the picture. Supply separate SRT and WebVTT files when the cut has speech.
+
+## Pace the edit
+
+Start in-game. Cut more often as the action speeds up, but give each label enough time to read. Use a WebGL transition where it helps the viewer follow a change of scene. End with your studio name centered on the final card.

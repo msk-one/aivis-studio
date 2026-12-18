@@ -147,6 +147,8 @@ const routes = new Map([
       [
         "async transformPreviewHtml({ html, project }) {",
         `async transformPreviewHtml({ html, project }) {
+         const { withSavedScale } = await import(new URL("../../../../../dist/compiler/gsap-scale.js", import.meta.url).href);
+         html = withSavedScale(html);
          html = html.replace("</head>", '<style id="aivis-hit-targets">.hero-overlay-anim, .caption-pill, #brand-bug, [data-var-text]{pointer-events:auto}</style></head>');`,
       ],
       ['<meta name="hyperframes-local-share" content="1">', ""],

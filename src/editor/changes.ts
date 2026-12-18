@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withSavedScale } from "../compiler/gsap-scale.js";
 import {
   attr,
   attribute,
@@ -294,5 +295,5 @@ export function applyChanges(html: string, changes: Change[]) {
     if (matches.length !== 1) throw Error("Select one uniquely named element.");
     html = replace(html, patches(project, matches[0]!, edit));
   }
-  return html;
+  return changes.some((edit) => edit.property === "scale") ? withSavedScale(html) : html;
 }
