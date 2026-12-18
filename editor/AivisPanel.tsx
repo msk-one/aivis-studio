@@ -64,6 +64,7 @@ export function AivisPanel({
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [kino, setKino] = useState("");
   const [status, setStatus] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
@@ -90,10 +91,16 @@ export function AivisPanel({
   }, [open, messages, busy, error]);
   if (!open) return null;
 
-  async function send(action: "edit" | "desktop") {
+  async function send(action: "edit" | "desktop" | "kino-export" | "kino-open") {
     const prompt = draft.trim();
     if (busy || (action === "edit" && !prompt)) return;
-    setBusy(action === "edit" ? "Editing…" : "Preparing a copy…");
+    setBusy(
+      action === "edit"
+        ? "Editing…"
+        : action === "kino-open"
+          ? "Opening Kino and checking the timeline…"
+          : "Preparing a copy…",
+    );
     setError("");
     setStatus("");
     try {
@@ -115,6 +122,7 @@ export function AivisPanel({
         body: JSON.stringify({
           projectId,
           action,
+          token: action === "kino-open" ? kino : undefined,
           revision: await revision(before),
           ...(action === "edit" && {
             prompt,
@@ -127,10 +135,12 @@ export function AivisPanel({
       const result = await response.json();
       if (!response.ok) throw Error(result.error || "Studio could not complete the request.");
       if (action !== "edit") {
+        if (action.startsWith("kino-")) setKino(result.token ?? "");
         setStatus(result.summary);
         return;
       }
       if (result.source) {
+        setKino("");
         await settle();
         await persistSdkSerialize(
           (onDisk) => {
@@ -259,6 +269,19 @@ export function AivisPanel({
         </footer>
       </form>
       <div className="av-actions">
+        <div className="av-kino">
+          <button type="button" disabled={!!busy} onClick={() => send("kino-export")}>
+            Export for Kino
+          </button>
+          <button type="button" disabled={!!busy || !kino} onClick={() => send("kino-open")}>
+            Open in Kino ↗
+          </button>
+        </div>
+        <small>
+          {kino
+            ? "Opening creates a new project. Kino may upload media proxies to the cloud."
+            : "Export saves a local copy. Opening it requires paid Kino Desktop."}
+        </small>
         <button
           type="button"
           disabled={!!busy}

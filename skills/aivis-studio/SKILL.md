@@ -77,7 +77,7 @@ Use these steps instead of `produce` to review the cut in Studio. They use your 
    ```bash
    aivis-studio compose --run ./runs/edit --tts-provider none
    ```
-3. Open the browser editor. Use **Ask AIVIS** or select a title and choose **Comment with AIVIS**. Choose **Apply** to save the request in the open format. One Undo reverses it. Repeat with `--format 16x9` for landscape. Inspect the saved timelines with `aivis-studio catch-up --run ./runs/edit`. The optional `--desktop` flag opens a separate copy in HyperFrames Desktop. Changes to that copy stay outside the run’s timelines.
+3. Open the browser editor. Use **Ask AIVIS** or select a title and choose **Comment with AIVIS**. Choose **Apply** to save the changes in the open format. One Undo reverses the entire request. Use the timeline for cuts and clip order. Repeat with `--format 16x9` for landscape. Inspect the saved timelines with `aivis-studio catch-up --run ./runs/edit`. The optional `--desktop` flag opens a separate copy in HyperFrames Desktop. Changes to that copy stay outside the run’s timelines.
    ```bash
    aivis-studio edit --run ./runs/edit --format 9x16
    ```
@@ -92,7 +92,13 @@ Use these steps instead of `produce` to review the cut in Studio. They use your 
 
 If the user requests a share link, use `aivis-studio share --run ./runs/edit --format 9x16 --hf-mode heygen`.
 
-## Check the exports
+## Export to Kino
+
+Run `aivis-studio kino export --run ./runs/edit --format 9x16` or choose **Export for Kino** in the AIVIS panel. Pass the run folder you used for `compose` or `produce`. The command exports the saved vertical project locally. Use `--format 16x9` for landscape. Keep the folder at the printed path with its media and editable `App.tsx`.
+
+For a local export, stop here. When the user asks to open the project in Kino, choose **Open in Kino** or run `aivis-studio kino open --package "<export folder>"` with the printed path. Opening requires paid Kino Desktop with the [MCP connection](https://kino.ai/docs/mcp) enabled. Kino may upload lower-resolution copies of the media. The command checks the imported timeline against the exported layer times. Inspect any transitions listed in the export warnings. Edits stay in the new Kino project.
+
+## Check the AIVIS videos
 
 After `render` or `produce`, open `publish/final_9x16.mp4` and `publish/final_16x9.mp4` in the run folder. Review `publish/qa_certificate.json` and `publish/PUBLISH.md` alongside the videos. When rerunning any stage below, pass the original output folder with `--run ./runs/demo` or `--run ./runs/edit`.
 

@@ -568,6 +568,26 @@ export function buildCliProgram(): Command {
     },
   );
 
+  const kino = program.command("kino").description("Export and open editable Kino projects");
+  kino.command("export")
+    .description("Save a local Kino package with editable React source and media")
+    .requiredOption("--run <dir>", "Path to a composed run directory")
+    .option("--format <format>", "Format to export: 9x16 | 16x9", "9x16")
+    .action(async (opts: { run:string; format:string }) => {
+      const {exportKino} = await import("./kino/package.js");
+      const {dir,manifest}=await exportKino(path.resolve(opts.run,"projects",parseFormatOption(opts.format)));
+      for(const warning of manifest.warnings) console.warn(warning);
+      console.log(dir);
+    });
+  kino.command("open")
+    .description("Create a new project in paid Kino Desktop. Kino may upload media proxies.")
+    .requiredOption("--package <folder>", "Local Kino export folder")
+    .action(async (opts:{package:string}) => {
+      const {openKino}=await import("./kino/open.js");
+      const {url,manifest}=await openKino(opts.package);
+      console.log(`Verified ${manifest.layers.length} layers in ${manifest.name}\n${url}`);
+    });
+
   const catchUpCmd = program
     .command("catch-up")
     .description(

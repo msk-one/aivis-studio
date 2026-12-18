@@ -184,7 +184,7 @@ describe("CLI & End-to-End Orchestrator", () => {
     expect(stdout.trim()).toBe(pkg.version);
   });
 
-  it("buildCliProgram exposes all 13 studio commands and shared runtime flags", () => {
+  it("buildCliProgram exposes the studio commands and shared runtime flags", () => {
     const program = buildCliProgram();
     const names = program.commands.map((c) => c.name()).sort();
     expect(names).toEqual([
@@ -194,6 +194,7 @@ describe("CLI & End-to-End Orchestrator", () => {
       "critique",
       "doctor",
       "edit",
+      "kino",
       "plan",
       "preview",
       "produce",
@@ -202,6 +203,9 @@ describe("CLI & End-to-End Orchestrator", () => {
       "setup",
       "share",
     ]);
+
+    const kino = program.commands.find((c) => c.name() === "kino");
+    expect(kino?.commands.map((c) => c.name())).toEqual(["export", "open"]);
 
     const globalFlags = program.options.map((o) => o.long);
     expect(globalFlags).toContain("--auth-mode");
