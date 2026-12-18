@@ -170,7 +170,7 @@ Switch the editorial Director with `--director-model` (or `AIVIS_STUDIO_MODEL`) 
 | **GPT-6.3 Astra** | `astra-6.3` *(alias: `gpt-6.3-astra`)* | `OPENAI_API_KEY` | **ChatGPT Plus / Pro / Team** via official `codex` CLI (`codex login`) |
 | **Claude Fable 5.2** | `fable-5.2` *(alias: `claude-fable-5-2`)* | `ANTHROPIC_API_KEY` | **Claude Pro / Max / Team** via official `claude` CLI (`claude auth login`) |
 
-- **`--auth-mode auto` *(default)***: Uses the provider API key if set; otherwise falls back automatically to an authenticated local `codex` or `claude` subscription CLI.
+- The default `--auth-mode auto` uses a provider API key when available. Without a key, Astra uses your Codex login and Fable uses your Claude login. Gemini requires a key.
 - **`--auth-mode subscription`**: Runs strictly through your signed-in `codex` or `claude` CLI (stripping `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` from child environments, using `--safe-mode` / `--sandbox read-only`, and never persisting temporary chat sessions).
 - **`--auth-mode api-key`**: Strictly uses direct REST SDK calls with your `.env` API keys (standard non-fast tiers only).
 
@@ -249,11 +249,26 @@ Every compiled composition is self-contained offline HTML + GSAP + WebGL shader 
 
 After `compose`, run `aivis-studio edit --run ./runs/demo-edit --format 9x16`. Use **Ask AIVIS** for the whole cut, or select a title and choose **Comment with AIVIS**. Try “Hold this title for another half second and lower the pop sound effect by 20%.”
 
-**Apply** saves the changes immediately. One Undo reverses the entire request. The landscape project stays untouched. AIVIS can change existing text, styling, position, title animation and timing, visibility, and audio levels and fades. Use the timeline for cuts and clip order.
+**Apply** saves the changes immediately. One Undo reverses the entire request. Only the open format changes. AIVIS can change existing text, styling, position, title animation and timing, visibility, and audio levels and fades. Use the timeline for cuts and clip order.
 
 The browser works without a HeyGen account. When you send a request, your configured director receives the prompt, recent messages, selection, playhead time and a list of editable properties. Add `--director-model astra-6.3 --auth-mode subscription` to use your Codex login for this session. Manual editing works without a director.
 
 For an independent copy with media, choose **Open in HyperFrames Desktop** in the AIVIS panel or pass `--desktop`. Desktop edits stay in the copy under the run’s `handoffs/` folder. Render the original run to publish the browser edits.
+
+### Take a cut into Kino
+
+Choose **Export for Kino** in the AIVIS panel to save the current format under `handoffs/`. This step runs locally. The folder contains React source in `App.tsx`, layer timing and media references in `kino.json`, and copies of the source files in `media/`. Keep the folder while editing in Kino.
+
+**Open in Kino** imports the package you just exported into a new project. It requires paid Kino Desktop with its [MCP connection](https://kino.ai/docs/mcp) enabled. During import, Kino can [upload lower-resolution copies of your media](https://kino.ai/docs/storage). Changes in Kino stay in that project. To bring a newer AIVIS cut into Kino, export and open it again. Each import creates a new project.
+
+In a Bash shell, the first line saves the local export path in `folder`. Run the second line when you want to import that package into Kino.
+
+```bash
+folder="$(aivis-studio kino export --run ./runs/demo-edit --format 9x16)"
+aivis-studio kino open --package "$folder"
+```
+
+In Kino, drag a title on the timeline to move it. Deselect all layers to edit title text, caption words and custom effect strength in the inspector. Video and audio keep their source trims and gain curves. The exporter samples eased motion into keyframes. For shader transitions it writes an editable React approximation. The AIVIS panel or terminal lists the affected layers. Review those transitions in Kino. If the exporter encounters an unknown effect or missing media, it stops and identifies the problem.
 
 ## CLI Reference
 
@@ -265,10 +280,12 @@ For an independent copy with media, choose **Open in HyperFrames Desktop** in th
 | `aivis-studio plan` | Stage 1 resolution + Director planning (`BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, `edl.json`, `blueprint.json`) | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>` |
 | `aivis-studio compose` | Synthesize narration/SFX/BGM and compile dual `projects/9x16/` and `projects/16x9/` | `--run <dir>`, `--director-model <id>`, `--tts-provider <id>`, `--bgm-file <path>`, `--generative-graphics` |
 | `aivis-studio edit` | Edit the saved format in the browser or open a copy in HyperFrames Desktop | `--run <dir>`, `--format <9x16\|16x9>`, `--desktop`, `--director-model <model>` |
+| `aivis-studio kino export` | Save a local editable Kino package | `--run <dir>`, `--format <9x16\|16x9>` |
+| `aivis-studio kino open` | Import the package into a new Kino Desktop project | `--package <folder>` |
 | `aivis-studio catch-up` | Inspect human timeline edits and durations saved in HyperFrames Studio | `--run <dir>`, `--json` |
 | `aivis-studio critique` | Check both formats. Use `--max-repairs 0` to preserve manual edits because repairs can rebuild both projects | `--run <dir>`, `--director-model <id>`, `--max-repairs <n>` |
 | `aivis-studio render` | Sync Studio edits (`catch-up`), render (`local` or `cloud`), master to `-14 LUFS`, emit `.srt`/`.vtt`, verify & bundle `publish/` | `--run <dir>`, `--director-model <id>`, `--render-target <local\|cloud>`, `--no-nvenc`, `--generative-graphics` |
-| `aivis-studio preview` | Launch HyperFrames Browser Studio live preview directly | `--run <dir>`, `--format <9x16\|16x9>` |
+| `aivis-studio preview` | Open the same editable browser view as `edit` | `--run <dir>`, `--format <9x16\|16x9>` |
 | `aivis-studio share` | Publish a shareable HyperFrames review link (requires `--hf-mode heygen`) | `--run <dir>`, `--format <9x16\|16x9>`, `--hf-mode heygen` |
 | `aivis-studio research` | Benchmark `>= --min-views` YouTube hits + local `hyperframes measure` grammar into `playbook.json` & `PLAYBOOK.md` | `--topic <topic>`, `--min-views <n>`, `--director-model <id>`, `--reference-video <path>` (repeatable), `--output <dir>` |
 | `aivis-studio brand inspect` | Parse and validate any Brand Style Kit (`--style`) before planning or composing | `--style <path>`, `--json` |

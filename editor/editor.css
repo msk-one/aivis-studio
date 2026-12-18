@@ -179,3 +179,23 @@
   gap: 8px;
   font-size: 11px;
 }
+.av-kino {
+  display: flex;
+  gap: 8px;
+}
+.av-kino button {
+  flex: 1;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 7px;
+  padding: 6px;
+  font-weight: 600;
+}
+.av-kino button:not(:disabled):hover {
+  background: var(--color-on);
+  color: var(--color-accent-ink);
+}
+.av-actions small {
+  color: var(--color-text-2);
+  font-size: 11px;
+  line-height: 1.4;
+}
