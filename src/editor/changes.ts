@@ -91,6 +91,13 @@ function title(project: Project, el: Element) {
     }
   }
 }
+function styleTarget(el: Element, hero: ReturnType<typeof title>, property: string) {
+  if (!hero) return el;
+  if (property === "left" || property === "top") return hero.wrapper;
+  // GSAP owns the animated container's fade. Apply its opacity multiplier outside that fade.
+  if (property === "opacity" && attr(el, "id") === hero.enter.target) return hero.wrapper;
+  return el;
+}
 function volume(el: Element) {
   const raw = attr(el, "data-automation");
   if (!raw) return { gain: Number(attr(el, "data-volume") ?? 1) };
@@ -108,7 +115,7 @@ function describe(project: Project, el: Element) {
   if (el.tagName !== "audio") {
     if (!children(el).length && content(el).trim()) props.text = content(el).trim().slice(0, 500);
     for (const [property, css] of Object.entries(styleProps)) {
-      const base = hero && ["left", "top"].includes(property) ? hero.wrapper : el;
+      const base = styleTarget(el, hero, property);
       const val = style(base, css);
       if (property === "visible") props.visible = val !== "none";
       else if (val !== undefined) props[property] = val;
@@ -243,7 +250,7 @@ function patches(project: Project, el: Element, edit: Change): Patch[] {
       { ...hero.enter.toSpan, value: safe(to) },
     ];
   }
-  const base = hero && (property === "top" || property === "left") ? hero.wrapper : el;
+  const base = styleTarget(el, hero, property);
   const css = styleProps[property];
   let next: string;
   if (property === "visible")

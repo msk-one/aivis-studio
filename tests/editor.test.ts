@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleEditor } from "../src/editor/server.js";
-import { applyChanges, reply } from "../src/editor/changes.js";
+import { applyChanges, catalog, reply } from "../src/editor/changes.js";
 import { attr, key, parseSource } from "../src/editor/source.js";
 import { openDesktop } from "../src/editor/desktop.js";
 import type { StudioDirector } from "../src/types/core.js";
@@ -65,6 +65,17 @@ describe("typed project edits", () => {
     );
     expect(project.motions.map((m) => m.start)).toEqual([1, 2.5, 2.65]);
     expect(project.motions[0]?.from?.scale).toBe(1.18);
+  });
+  it("keeps title opacity on the wrapper without changing the fade or headline opacity", () => {
+    const target = "hero-overlay-anim-0";
+    const next = apply(
+      { target, property: "opacity", value: "0.8" },
+      { target, property: "opacity", value: "*0.5" },
+    );
+    expect(next).toBe(html.replace("left:42px", "left:42px;opacity:0.4;"));
+    const rows = catalog(parseSource(next));
+    expect(rows.find((row) => row.target === target)?.properties.opacity).toBe("0.4");
+    expect(rows.find((row) => row.target === "headline")?.properties.opacity).toBe(1);
   });
   it.each([
     ["duration", "90"],
