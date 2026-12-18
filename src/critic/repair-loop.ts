@@ -180,7 +180,8 @@ function makeRecord(
 /**
  * Autonomous Visual Critic & Repair Loop for dual-format (`9x16` + `16x9`) HyperFrames projects.
  *
- * Each iteration runs `lint -> check -> snapshot -> evaluateSnapshotsWithDecision1` for BOTH formats.
+ * Check both formats initially and after any shared edit. For a format-specific
+ * adjustment, recheck just the format that failed.
  * When either format fails, invokes `director.diagnoseAndPatch`, applies the patch via
  * `applyBlueprintPatch`, recompiles both projects, and re-verifies up to `config.maxRepairIterations`.
  */
@@ -211,12 +212,13 @@ export async function runCriticRepairLoop(
   let lastVertical!: Awaited<ReturnType<typeof evaluateSingleFormat>>;
   let lastLandscape!: Awaited<ReturnType<typeof evaluateSingleFormat>>;
   let iterationsRun = 0;
+  let sharedContentChanged = false;
 
   for (let iteration = 0; iteration <= maxRepairs; iteration++) {
     iterationsRun = iteration + 1;
     const iterLabel = `iter-${iteration}`;
-    const needVertical = iteration === 0 || !lastVertical.passed;
-    const needLandscape = iteration === 0 || !lastLandscape.passed;
+    const needVertical = iteration === 0 || sharedContentChanged || !lastVertical.passed;
+    const needLandscape = iteration === 0 || sharedContentChanged || !lastLandscape.passed;
 
     const evaluatedLabels = [
       ...(needVertical ? ["9x16"] : []),
@@ -341,6 +343,11 @@ export async function runCriticRepairLoop(
 
     onProgress?.(
       `Visual Critic [${iterLabel}]: recompiling dual 9x16 & 16x9 HyperFrames projects with applied patches...`,
+    );
+    // Both compositions use the same scenes and overlays. A local style adjustment
+    // can reuse the other format's score, but a blueprint edit invalidates it.
+    sharedContentChanged = [verticalPatch, landscapePatch].some(
+      (patch) => patch?.sceneOverrides?.length || patch?.overlayOverrides?.length,
     );
     currentProjects = await recompile(currentBlueprint, iteration + 1, {
       ...visualTweaks,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import chalk from "chalk";
 import { Command } from "commander";
 import {
@@ -172,7 +172,7 @@ function addMediaFlags(cmd: Command): Command {
     )
     .option(
       "--burn-captions-16x9",
-      "Burn stylized captions into 16:9 landscape video (default: false; .srt sidecars are always generated)",
+      "Burn captions into 16:9 video (off by default). Studio exports SRT files when caption cues exist.",
     )
     .option(
       "--no-burn-captions-9x16",
@@ -232,7 +232,7 @@ export function buildCliProgram(): Command {
     .description(
       "Agentic gameplay editing & composition orchestrator — turn AIVIS Stage 1 footage into dual 9:16 & 16:9 HyperFrames projects and -14 LUFS publish-ready MP4s.",
     )
-    .version("0.1.0");
+    .version(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
 
   addHyperFramesFlags(program);
   addMediaFlags(program);
@@ -897,9 +897,12 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
   }
 }
 
-const isDirectExecution =
+// Earlier Node 22 releases lack import.meta.main. npm invokes the CLI through a symlink.
+const isDirectExecution = import.meta.main ?? (
   process.argv[1] !== undefined &&
-  pathToFileURL(process.argv[1]).href === import.meta.url;
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === import.meta.filename
+);
 
 if (isDirectExecution) {
   void runCli(process.argv);

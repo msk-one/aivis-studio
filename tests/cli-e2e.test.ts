@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -14,8 +14,10 @@ import {
 } from "../src/hyperframes/index.js";
 import {
   runCatchUp,
+  runCompose,
   runDoctor,
   runEdit,
+  runPlan,
   runProduce,
   runRender,
   runShare,
@@ -84,7 +86,7 @@ describe("CLI & End-to-End Orchestrator", () => {
   let pngFixturePath: string;
 
   beforeAll(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), "aivis-cli-e2e-"));
+    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "aivis-cli-e2e-")));
     const bundleDir = path.join(tmpDir, "stage1_bundle");
     const clipsDir = path.join(bundleDir, "clips");
     runOutDir = path.join(tmpDir, "run_output");
@@ -172,6 +174,14 @@ describe("CLI & End-to-End Orchestrator", () => {
 
   afterAll(async () => {
     await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === "win32")("prints the package version through an npm-style symlink", async () => {
+    const bin = path.join(tmpDir, "aivis-studio");
+    await symlink(path.resolve("src/cli.ts"), bin);
+    const { stdout } = await execFileAsync(process.execPath, ["--import", "tsx", bin, "--version"]);
+    const pkg = JSON.parse(await readFile("package.json", "utf8"));
+    expect(stdout.trim()).toBe(pkg.version);
   });
 
   it("buildCliProgram exposes all 13 studio commands and shared runtime flags", () => {
@@ -452,18 +462,8 @@ describe("CLI & End-to-End Orchestrator", () => {
     expect(shareSpy).toHaveBeenCalledWith(path.resolve(proj9x16));
   });
 
-  it("runProduce executes full plan -> compose -> critique/repair -> render -> -14 LUFS master -> publish bundle", async () => {
-    const baseCfg = loadStudioConfig();
-    const config: StudioConfig = {
-      ...baseCfg,
-      sfxAssetsDir: path.join(tmpDir, "sfx"),
-      directorModel: "gemini-4-carbon",
-      geminiApiKey: undefined, // ensure offline fallbacks work cleanly
-      defaultFps: 30,
-      maxRepairIterations: 2,
-    };
-
-    const blueprint: EditBlueprint = {
+  function makeBlueprint(): EditBlueprint {
+    return {
       schemaVersion: "1.0.0",
       title: "Final-Round Clutch",
       hookOneLiner: "One clip. Zero margin for error.",
@@ -535,9 +535,59 @@ describe("CLI & End-to-End Orchestrator", () => {
       storyboardMarkdown: "# Storyboard\nScene 1: Clutch flick -> Outro.",
       scriptMarkdown: "# Script\nNo way we just won that round.",
     };
+  }
+
+  it("keeps the planned brand and caption settings when compose runs separately", async () => {
+    const runDir = path.join(tmpDir, "staged");
+    const blueprint = makeBlueprint();
+    blueprint.heroOverlays[0]!.position = "top_center";
+    const config = loadStudioConfig({
+      ttsProvider: "none",
+      burnCaptions9x16: true,
+      burnCaptions16x9: false,
+    });
+    await runPlan({
+      config,
+      manifestPath,
+      outputDir: runDir,
+      scenarioPrompt: "Ranked clutch highlight",
+      brandStylePath: path.resolve("examples/brands/esports-kinetic"),
+      burnCaptions9x16: false,
+      burnCaptions16x9: true,
+      director: {
+        modelId: "gemini-4-carbon",
+        planEdit: vi.fn().mockResolvedValue(blueprint),
+        diagnoseAndPatch: vi.fn(),
+        generatePublishCopy: vi.fn(),
+      },
+    });
+    const { projects } = await runCompose({ runDir, config });
+    const vertical = await readFile(projects.vertical.indexHtmlPath, "utf8");
+    const landscape = await readFile(projects.landscape.indexHtmlPath, "utf8");
+    expect(vertical).toContain('id="brand-bug"');
+    expect(landscape).toContain('id="brand-bug"');
+    expect(vertical).toContain("width:max-content;margin-inline:auto;top:236px;max-width:900px;");
+    expect(landscape).toContain("width:max-content;margin-inline:auto;top:48px;max-width:1000px;");
+    expect(vertical).toContain('tl.to("#brand-bug", { opacity: 0');
+    expect(vertical).not.toContain('class="caption-group"');
+    expect(landscape).toContain('class="caption-group"');
+  });
+
+  it("runProduce executes full plan -> compose -> critique/repair -> render -> -14 LUFS master -> publish bundle", async () => {
+    const baseCfg = loadStudioConfig();
+    const config: StudioConfig = {
+      ...baseCfg,
+      sfxAssetsDir: path.join(tmpDir, "sfx"),
+      directorModel: "gemini-4-carbon",
+      geminiApiKey: undefined, // ensure offline fallbacks work cleanly
+      defaultFps: 30,
+      maxRepairIterations: 2,
+    };
+    const blueprint = makeBlueprint();
 
     const patch: BlueprintPatch = {
-      rationale: "Increase caption contrast scrim for 9x16 clarity.",
+      rationale: "Shorten the shared title and increase contrast in 9x16.",
+      overlayOverrides: [{ id: "hero-1", position: "top_center", headline: "Final round" }],
       overlayScrimOpacity: 0.78,
     };
 
@@ -660,6 +710,8 @@ describe("CLI & End-to-End Orchestrator", () => {
 
     expect(result.critique.passed).toBe(true);
     expect(result.critique.iterationsRun).toBe(2);
+    expect(result.critique.vertical.repairHistory).toHaveLength(2);
+    expect(result.critique.landscape.repairHistory).toHaveLength(2);
     expect(mockDirector.diagnoseAndPatch).toHaveBeenCalledTimes(1);
     expect(mockRunner.catchUp).toHaveBeenCalled();
 

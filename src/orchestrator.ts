@@ -348,6 +348,7 @@ function resolveEffectiveConfig(
 
 function runtimeOverridesFrom(
   opts: StudioRuntimeOverrides,
+  state?: PersistedRunState,
 ): Partial<StudioConfig> {
   return {
     directorAuthMode: opts.directorAuthMode,
@@ -356,10 +357,10 @@ function runtimeOverridesFrom(
     ttsProvider: opts.ttsProvider,
     bgmFilePath: opts.bgmFilePath,
     generativeGraphics: opts.generativeGraphics,
-    brandStylePath: opts.brandStylePath,
-    viralPlaybookPath: opts.viralPlaybookPath,
-    burnCaptions9x16: opts.burnCaptions9x16,
-    burnCaptions16x9: opts.burnCaptions16x9,
+    brandStylePath: opts.brandStylePath ?? state?.brandStylePath,
+    viralPlaybookPath: opts.viralPlaybookPath ?? state?.viralPlaybookPath,
+    burnCaptions9x16: opts.burnCaptions9x16 ?? state?.burnCaptions9x16,
+    burnCaptions16x9: opts.burnCaptions16x9 ?? state?.burnCaptions16x9,
   };
 }
 
@@ -919,11 +920,7 @@ export async function runCompose(
   const config = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   let brandKit: BrandStyleKit | undefined;
@@ -1013,11 +1010,7 @@ export async function runCritique(
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
     maxRepairIterations: options.maxRepairIterations,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   let brandKit: BrandStyleKit | undefined;
@@ -1386,11 +1379,7 @@ export async function runRender(
   const effectiveConfig = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   const renderTarget: RenderTarget = options.renderTarget ?? "local";

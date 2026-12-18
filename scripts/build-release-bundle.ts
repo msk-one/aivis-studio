@@ -212,7 +212,7 @@ async function main(): Promise<void> {
   const posixBin = path.join(binDir, "aivis-studio");
   writeFileSync(
     posixBin,
-    '#!/usr/bin/env sh\nSCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec node "$SCRIPT_DIR/../dist/cli.js" "$@"\n',
+    '#!/usr/bin/env node\nimport { runCli } from "../dist/cli.js";\nawait runCli();\n',
     "utf8",
   );
   try {

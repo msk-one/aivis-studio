@@ -1,99 +1,101 @@
 ---
 name: aivis-studio
-description: Workflow guide for driving the aivis-studio CLI to plan, compose, edit in HyperFrames Studio, visually critique, master (-14 LUFS), and publish dual-format 9:16 and 16:9 gameplay videos from AIVIS Stage 1 manifests or raw footage.
+description: Plan and edit 9:16 and 16:9 gameplay videos from AIVIS Stage 1 manifests or raw footage. Use the aivis-studio CLI to open HyperFrames Studio, check layouts, master audio at -14 LUFS, and export both MP4s.
 ---
 
-# AIVIS Studio Agent Skill
+# AIVIS Studio
 
-Use this skill whenever asked to turn an AIVIS Stage 1 manifest (`manifest.json`) or raw gameplay folder into dual-format (`9x16` + `16x9`) publish-ready edits with `aivis-studio`.
+AIVIS Stage 1 indexes footage and lists the clips in `manifest.json`. Studio turns those clips into two editable HyperFrames projects and exports videos, publishing copy, and subtitles when speech is available.
 
-## Key Practices
+## Check the installation
 
-1. **Choose the Right HyperFrames Mode**: Default to `HYPERFRAMES_MODE=local` (`--hf-mode local`) for free local Chrome/FFmpeg rendering, Studio UI editing, and inspection. Pass `--hf-mode heygen` (or set `HYPERFRAMES_MODE=heygen`) when the user wants HeyGen Starfish voices, cloud rendering (`--render-target cloud`), share links (`aivis-studio share`), or credit caps (`--hf-credit-limit`).
-2. **Secret Hygiene**: Never print raw `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, or `HEYGEN_API_KEY` values into logs, prompts, markdown files, or commits. Rely on `.env` and let `aivis-studio` redact output automatically.
-3. **Pre-Flight with `doctor`**: Before running a full render, verify local tools, submodules, vendor assets, TTS provider, and credentials.
+`npx skills add msk-one/aivis-studio` installs this guide. For the CLI, download the installer from [Releases](https://github.com/msk-one/aivis-studio/releases/latest). Run `install.sh` with Bash on macOS or Linux, or `install.ps1` with PowerShell on Windows. The installer includes HyperFrames and the assets, so you can skip cloning the repo.
 
-## Step-by-Step Workflow
+Use the installed `aivis-studio` command outside the checkout. Running `npx aivis-studio` there can return a registry 404.
 
-### 1. Environment Check
+For development, follow the [build instructions](https://github.com/msk-one/aivis-studio#option-3-build-from-source-contributors). From the repo root, replace `aivis-studio` in the examples with `node dist/cli.js` or `npx aivis-studio` to test your build.
 
 ```bash
-npx aivis-studio doctor
+aivis-studio doctor
 ```
 
-Confirm:
-- Node 22+, FFmpeg, FFprobe, and Chrome are detected.
-- `submodules/hyperframes` CLI is present and `HyperFrames mode` matches what the user expects (`local` or `heygen`).
-- Offline vendor assets (`assets/vendor`) and SFX (`assets/sfx`) exist. If SFX are missing, run `npm run generate:sfx`.
-- The API key for the chosen `--director-model` (plus optional `ELEVENLABS_API_KEY` or `HEYGEN_API_KEY` for voiceover) is configured.
+- Check the `doctor` results for Node 22+, FFmpeg, FFprobe, Chrome, the bundled HyperFrames CLI, vendor assets, and sound effects. If the source checkout lacks sound effects, run `npm run generate:sfx`.
+- Check the selected director and voice provider. If credentials are missing, run `aivis-studio setup` (alias `init`). It saves settings to `~/.config/aivis-studio/.env` or `%APPDATA%\aivis-studio\.env` on Windows. Keep keys in the environment or the local configuration file. Never paste their values into prompts, logs, Markdown, or commits.
+- Use `--hf-mode local` (the default, or `HYPERFRAMES_MODE=local`) for Chrome and FFmpeg rendering and Studio editing. Choose `--hf-mode heygen` for Starfish voices, cloud renders, share links, or credit limits (`--hf-credit-limit`).
 
-### 2. Choose Director, Auth Mode & Media Options
+## Choose the director and media settings
 
-- **Director (`--director-model`) & Auth (`--auth-mode`)**:
-  - `gemini-4-carbon` *(default)* — `GEMINI_API_KEY`
-  - `astra-6.3` (`gpt-6.3-astra`) — `OPENAI_API_KEY` **or** ChatGPT subscription via `codex login` (`--auth-mode subscription` / `auto`)
-  - `fable-5.2` (`claude-fable-5-2`) — `ANTHROPIC_API_KEY` **or** Claude subscription via `claude auth login` (`--auth-mode subscription` / `auto`)
-  - Run `npx aivis-studio setup` (alias `init`) for interactive baseline PC configuration (saved to `~/.config/aivis-studio/.env` or `%APPDATA%\aivis-studio\.env`).
-- **Voiceover (`--tts-provider`)**: `auto` | `elevenlabs` | `heygen` | `none`
-- **Brand Style Kit (`--style <path>`)**: Lock any Brand Style Kit (Claude Design export, `BRAND.md` / `frame.md`, `brand.json`, CSS tokens, local fonts, SVG/PNG logo — see `examples/brands/studio-dark` and `examples/brands/esports-kinetic`) into blueprint themes & compiled compositions. Validate first with `npx aivis-studio brand inspect --style <path>`.
-- **Viral Topic Playbook (`--playbook <path>`)**: Benchmark >250k-view YouTube long-form/Shorts hits and optional `--reference-video` grammar (`reverse-any-video`) via:
-  ```bash
-  npx aivis-studio research --topic "<topic>" --min-views 250000 --director-model fable-5.2 --output ./research/<slug>
-  ```
-  Then pass `--playbook ./research/<slug>/playbook.json` into `plan` or `produce`.
-- **Variety, Concise HUD Chips & Format-Aware Subtitles**:
-  - Clip planning defaults to `--max-clips 8` using variety-balanced MMR selection across creators, VODs, pacing curves, and hook tags.
-  - Feature/mechanic callouts emit sparse `kind: "feature_box"` HUD chips at `position: "top_right"` (2–4 word headlines, concise optional stat line) so left-side game HUDs stay clear.
-  - `9:16` renders lower-third themed burned-in captions by default (`--no-burn-captions-9x16` to disable); `16:9` stays clean by default (`--burn-captions-16x9` to opt in) while always exporting `publish/subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
-- **Music & Graphics**: `--bgm-file <path>` for local background music; `--generative-graphics` to opt in to Nano Banana 3 badges/thumbnails.
+The director plans the cut, suggests repairs, and drafts the publishing copy. The default `--auth-mode auto` uses the selected provider's API key first. Without a key, Astra and Fable can use a CLI login. Select `--auth-mode subscription` to use that login even when a key is set, or `--auth-mode api-key` to require a key.
 
-### 3. One-Command Production (`produce`)
+| Director (`--director-model`) | API key | Login for `--auth-mode subscription` |
+| --- | --- | --- |
+| `gemini-4-carbon` (default) | `GEMINI_API_KEY` | Unsupported |
+| `astra-6.3` (`gpt-6.3-astra`) | `OPENAI_API_KEY` | `codex login` |
+| `fable-5.2` (`claude-fable-5-2`) | `ANTHROPIC_API_KEY` | `claude auth login` |
+
+- Pass `--tts-provider none` to skip **narration**, or select `elevenlabs` or `heygen`. The `auto` setting first checks for HeyGen credentials (`HEYGEN_API_KEY` or a saved login) in HeyGen mode. Otherwise it uses ElevenLabs if `ELEVENLABS_API_KEY` is set, or skips narration.
+- Check a **brand kit** with `aivis-studio brand inspect --style ./examples/brands/esports-kinetic` from the repo root or installation folder. The default install folder is `~/.local/share/aivis-studio` on macOS and Linux or `%LOCALAPPDATA%\Programs\aivis-studio` on Windows. Pass the same `--style` path to `plan` or `produce`. For an example with font settings, colors, and a logo, see `examples/brands/studio-dark`.
+- The planner selects **up to eight clips** by default (`--max-clips 8`). It favors variety across creators, source videos, pacing, and opening shots. For a feature callout, use `kind: "feature_box"` and `position: "top_right"` on a `heroOverlays` entry in `blueprint.json`. Keep the headline to two to four words to leave room for the game interface.
+- When speech is available, 9:16 burns in **captions** by default (`--no-burn-captions-9x16` to disable). For 16:9, opt in with `--burn-captions-16x9`. When the project has subtitle cues, look in `publish/` for `subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
+- Use `--bgm-file <path>` for **local music**. Pass `--generative-graphics` to generate badges and thumbnails with Nano Banana 3.
+
+For a topic playbook, run the following command with your own topic. It looks for YouTube videos and Shorts with at least 250,000 views. Add `--reference-video <path>` to measure a local video with HyperFrames. Pass `--playbook ./research/demo/playbook.json` to `plan` or `produce` to guide the director's choice of opening shot and pacing.
 
 ```bash
-npx aivis-studio produce \
-  --manifest <path/to/manifest.json> \
-  --scenario "<editorial direction>" \
+aivis-studio research --topic "Arcade racing" --min-views 250000 --director-model fable-5.2 --output ./research/demo
+```
+
+## Choose one workflow
+
+Start with a Stage 1 manifest and its clips. For raw footage, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. With `--input`, both `plan` and `produce` run Stage 1 automatically. Indexing needs `GEMINI_API_KEY` or `GOOGLE_API_KEY` even if the director uses a subscription. Use a fresh output folder for each run.
+
+### Produce both videos in one command
+
+This Bash example targets 45 seconds at 60 fps. In PowerShell, join the lines and remove the trailing backslashes. For a subscription, replace `--director-model gemini-4-carbon` with `--director-model astra-6.3 --auth-mode subscription` or `--director-model fable-5.2 --auth-mode subscription`.
+
+```bash
+aivis-studio produce \
+  --manifest ./stage1/manifest.json \
+  --scenario "Open on the closest finish, then show the last lap with the original sound." \
   --director-model gemini-4-carbon \
+  --tts-provider none \
   --max-clips 6 \
   --target-duration 45 \
   --fps 60 \
-  --output ./runs/<run-name>
+  --output ./runs/demo
 ```
 
-### 4. Staged Creator Workflow (CLI + HyperFrames Desktop App / Studio)
+### Edit the timelines before rendering
 
-1. **Plan** (`BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, `edl.json`):
-   ```bash
-   npx aivis-studio plan --manifest <path/to/manifest.json> --scenario "<prompt>" --output ./runs/<run-name>
-   ```
-2. **Compose** (synthesize narration/audio + compile multi-track `projects/9x16/` and `projects/16x9/`):
-   ```bash
-   npx aivis-studio compose --run ./runs/<run-name>
-   ```
-3. **Visual Polish in HyperFrames Desktop App or Browser Studio**:
-   ```bash
-   npx aivis-studio edit --run ./runs/<run-name> --format 9x16
-   ```
-   Pass `--browser` to jump straight to Browser Studio. Run `npx aivis-studio catch-up --run ./runs/<run-name>` to inspect human timeline edits.
-4. **Critique & Auto-Repair** (`lint` → `check` → `snapshot` → visual rubric → Director patch loop):
-   ```bash
-   npx aivis-studio critique --run ./runs/<run-name>
-   ```
-5. **Optional Share Link** (`heygen` mode):
-   ```bash
-   npx aivis-studio share --run ./runs/<run-name> --format 9x16 --hf-mode heygen
-   ```
-6. **Render, Master (-14 LUFS), Verify & Bundle**:
-   ```bash
-   npx aivis-studio render --run ./runs/<run-name>
-   ```
-   `render` automatically runs `catch-up` + `timeline` before rendering so any trims made in HyperFrames Studio are honored during post-render verification. Pass `--render-target cloud --hf-mode heygen` for HyperFrames Cloud rendering.
+Use these steps instead of `produce` to review the cut in Studio. They use your configured director and the same run folder throughout.
 
-## Inspecting Results
+1. After planning, review `BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, and `edl.json` in the run folder. To change the plan before compiling, edit `blueprint.json`.
+   ```bash
+   aivis-studio plan --manifest ./stage1/manifest.json --scenario "Show the last lap with the original sound." --output ./runs/edit
+   ```
+2. Build `projects/9x16/` and `projects/16x9/` without narration. Pass music, graphics, and caption options to `compose`.
+   ```bash
+   aivis-studio compose --run ./runs/edit --tts-provider none
+   ```
+3. Open a project in Studio. Add `--browser` to skip the desktop app. Each timeline is independent, so repeat the command with `--format 16x9` to edit the landscape cut. After saving, inspect the changes with `aivis-studio catch-up --run ./runs/edit`.
+   ```bash
+   aivis-studio edit --run ./runs/edit --format 9x16
+   ```
+4. Check both layouts. The critic runs HyperFrames lint and layout checks, captures frames, and scores the images. Use `--max-repairs 0` to preserve manual edits. For automatic repairs, copy `projects/` outside the run folder first, then omit that flag. A repair can rebuild both projects.
+   ```bash
+   aivis-studio critique --run ./runs/edit --max-repairs 0
+   ```
+5. Render both videos and master the audio at -14 LUFS. Studio renders the saved timelines and uses their trimmed lengths to verify the files. For cloud rendering, add `--render-target cloud --hf-mode heygen`.
+   ```bash
+   aivis-studio render --run ./runs/edit
+   ```
 
-After `render` or `produce`, inspect `<run-dir>/publish/qa_certificate.json` and `<run-dir>/publish/PUBLISH.md`:
+If the user requests a share link, use `aivis-studio share --run ./runs/edit --format 9x16 --hf-mode heygen`.
 
-- Confirm `overallPassed: true` and review `hyperframesMode` (`local` or `heygen`).
-- Check `vertical.critic.scores` and `landscape.critic.scores` (default thresholds: composite `>= 82`, every criterion `>= 75`).
-- Check `postVerify` loudness is within `[-16.5, -12.0]` LUFS and `blackFrameRatio < 0.08`.
-- If `overallPassed: false`, inspect `failingCriteria` and `postVerify.issues`, refine in HyperFrames Studio (`edit`) or adjust `edl.json`, and re-run `render`.
+## Check the exports
+
+After `render` or `produce`, open `publish/final_9x16.mp4` and `publish/final_16x9.mp4` in the run folder. Review `publish/qa_certificate.json` and `publish/PUBLISH.md` alongside the videos. When rerunning any stage below, pass the original output folder with `--run ./runs/demo` or `--run ./runs/edit`.
+
+- Check `overallPassed` and `hyperframesMode`. Read `vertical.critic.scores` and `landscape.critic.scores`. The default minimum is 82 overall and 75 per criterion. If the score is zero and the notes say the critic never ran, run `critique --max-repairs 0`, then `render` to refresh the certificate.
+- In each `postVerify` result, check for loudness between -16.5 and -12.0 LUFS and a `blackFrameRatio` below 0.08.
+- If `overallPassed` is false, read `failingCriteria` and `postVerify.issues`. Fix the timeline in Studio or edit `blueprint.json` and rerun `compose`. Back up manual edits outside the run folder before rebuilding. Run `critique --max-repairs 0` and `render` again to verify the fix.
