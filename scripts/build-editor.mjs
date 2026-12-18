@@ -10,7 +10,7 @@ const root = resolve("submodules/hyperframes/packages");
 const studio = join(root, "studio");
 const cli = join(root, "cli");
 const editor = resolve("editor");
-const read = (path) => readFileSync(path, "utf8");
+const read = (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 const hooks = new Map([
   [
     "App.tsx",
@@ -118,7 +118,7 @@ await vite.build({
       transform(source, id) {
         const key = relative(join(studio, "src"), id).split(sep).join("/");
         if (!hooks.has(key)) return;
-        const code = patch(source, key, hooks.get(key));
+        const code = patch(source.replaceAll("\r\n", "\n"), key, hooks.get(key));
         hooks.delete(key);
         return code;
       },
@@ -153,6 +153,10 @@ const routes = new Map([
     ],
   ],
   [
+    "render.ts",
+    [["const hint = input.desktopHint ? desktopHint(input.projectDir) : null;", "const hint = null;"]],
+  ],
+  [
     "preview.ts",
     [["const hint = desktopHint(projectDir, { preview: opts.preview });", "const hint = null;"]],
   ],
@@ -165,7 +169,7 @@ await build({
       name: "aivis-local-api",
       setup(builder) {
         builder.onLoad(
-          { filter: /[\\/](?:server[\\/]studioServer|commands[\\/]preview)\.ts$/ },
+          { filter: /[\\/](?:server[\\/]studioServer|commands[\\/](?:preview|render))\.ts$/ },
           ({ path }) => {
             if (!path.startsWith(join(cli, "src") + sep)) return;
             const key = path.split(sep).at(-1);
