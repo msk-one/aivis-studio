@@ -314,6 +314,14 @@ export class CarbonStudioDirector implements StudioDirector {
     }
   }
 
+  public async suggestEdit(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+    const response = await this.client.interactions.create({
+      model: CARBON_API_MODEL, system_instruction: system, input: [{ type: "text", text: prompt }],
+      response_format: { type: "text", mime_type: "application/json", schema },
+    });
+    return extractJsonObject(extractInteractionText(response));
+  }
+
   public async generatePublishCopy(input: GeneratePublishCopyInput): Promise<PublishCopy> {
     try {
       const response = await this.client.interactions.create({

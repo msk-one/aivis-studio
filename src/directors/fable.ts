@@ -449,6 +449,15 @@ export class FableStudioDirector implements StudioDirector {
     }
   }
 
+  public async suggestEdit(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+    const response = await this.client.messages.create({
+      model: FABLE_API_MODEL, max_tokens: 8192, system,
+      messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+      output_config: { format: { type: "json_schema", schema } },
+    });
+    return extractJsonObject(extractAnthropicText(response));
+  }
+
   public async generatePublishCopy(input: GeneratePublishCopyInput): Promise<PublishCopy> {
     try {
       const userContent: FableContentBlock[] = [

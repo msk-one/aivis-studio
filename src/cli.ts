@@ -529,29 +529,30 @@ export function buildCliProgram(): Command {
   const editCmd = program
     .command("edit")
     .description(
-      "Open projects/9x16/ or projects/16x9/ in the HyperFrames Desktop App (falls back automatically to Browser Studio).",
+      "Edit the saved format in the AIVIS browser editor.",
     )
+    .option("--director-model <model>", "AIVIS director for this editor session")
     .requiredOption("--run <dir>", "Path to a composed run directory")
     .option("--format <format>", "Format to open: 9x16 | 16x9", "9x16")
-    .option(
-      "--browser",
-      "Open directly in HyperFrames Browser Studio instead of trying the Desktop App first",
-      false,
-    );
+    .option("--browser", "Open the browser editor (default)")
+    .option("--desktop", "Open a separate copy in HyperFrames Desktop");
   addHyperFramesFlags(editCmd);
   editCmd.action(
     async (
       opts: SharedRuntimeFlags & {
         run: string;
         format: string;
+        directorModel?: string;
         browser?: boolean;
+        desktop?: boolean;
       },
     ) => {
       const runtime = resolveRuntimeFlags(program, opts);
       const result = await runEdit({
         runDir: opts.run,
+        directorModel: parseDirectorOption(opts.directorModel),
         format: parseFormatOption(opts.format),
-        preferBrowser: opts.browser === true,
+        preferBrowser: !opts.desktop || opts.browser === true,
         onProgress: logProgress,
         ...runtime,
       });
@@ -648,14 +649,16 @@ export function buildCliProgram(): Command {
     .description(
       "Launch HyperFrames Browser Studio live preview on projects/9x16/ or projects/16x9/.",
     )
+    .option("--director-model <model>", "AIVIS director for this editor session")
     .requiredOption("--run <dir>", "Path to a composed run directory")
     .option("--format <format>", "Format to preview: 9x16 | 16x9", "9x16");
   addHyperFramesFlags(previewCmd);
   previewCmd.action(
-    async (opts: SharedRuntimeFlags & { run: string; format: string }) => {
+    async (opts: SharedRuntimeFlags & { run: string; format: string; directorModel?: string }) => {
       const runtime = resolveRuntimeFlags(program, opts);
       await runPreview({
         runDir: opts.run,
+        directorModel: parseDirectorOption(opts.directorModel),
         format: parseFormatOption(opts.format),
         onProgress: logProgress,
         ...runtime,

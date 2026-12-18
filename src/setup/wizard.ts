@@ -263,7 +263,7 @@ export async function runSetupWizard(
 
     let hyperframesBuilt = hfCliBuilt;
     if (
-      !hfCliBuilt &&
+      (!hfCliBuilt || !existsSync(path.join(path.dirname(hfStudioUiPath), "aivis.json"))) &&
       options.buildHyperframes &&
       bunAvailable &&
       existsSync(path.join(baseConfig.hyperframesSubmoduleDir, "package.json"))
@@ -273,7 +273,9 @@ export async function runSetupWizard(
       const okBuild = okInstall
         ? await runInteractiveChild("bun", ["run", "build"], baseConfig.hyperframesSubmoduleDir)
         : false;
-      hyperframesBuilt = okBuild;
+      hyperframesBuilt = okBuild && await runInteractiveChild(
+        process.execPath, ["--import", "tsx", "scripts/build-editor.mjs"], baseConfig.repoRoot,
+      );
     }
 
     let stage1Bootstrapped = stage1VenvReady;

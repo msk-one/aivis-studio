@@ -385,6 +385,14 @@ export class AstraStudioDirector implements StudioDirector {
     }
   }
 
+  public async suggestEdit(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+    const response = await this.client.responses.create({
+      model: ASTRA_API_MODEL, instructions: system, input: prompt,
+      text: { format: { type: "json_schema", name: "editor", strict: true, schema } },
+    });
+    return extractJsonObject(extractResponseText(response));
+  }
+
   public async generatePublishCopy(input: GeneratePublishCopyInput): Promise<PublishCopy> {
     try {
       const response = await this.client.responses.create({

@@ -77,7 +77,7 @@ Use these steps instead of `produce` to review the cut in Studio. They use your 
    ```bash
    aivis-studio compose --run ./runs/edit --tts-provider none
    ```
-3. Open a project in Studio. Add `--browser` to skip the desktop app. Each timeline is independent, so repeat the command with `--format 16x9` to edit the landscape cut. After saving, inspect the changes with `aivis-studio catch-up --run ./runs/edit`.
+3. Open the browser editor. Use **Ask AIVIS** or select a title and choose **Comment with AIVIS**. Choose **Apply** to save the request in the open format. One Undo reverses it. Repeat with `--format 16x9` for landscape. Inspect the saved timelines with `aivis-studio catch-up --run ./runs/edit`. The optional `--desktop` flag opens a separate copy in HyperFrames Desktop. Changes to that copy stay outside the run’s timelines.
    ```bash
    aivis-studio edit --run ./runs/edit --format 9x16
    ```

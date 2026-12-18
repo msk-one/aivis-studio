@@ -589,6 +589,15 @@ export function createHyperFramesRunner(config: StudioConfig): HyperFramesRunner
   ): Promise<RawOssCommandResult> {
     assertHyperFramesCommandAllowed(subcommand, args, mode);
     const env = buildHyperFramesChildEnv(config);
+    if (subcommand === "preview") {
+      env.AIVIS_STUDIO_MODEL = config.directorModel;
+      env.AIVIS_AUTH_MODE = config.directorAuthMode;
+    }
+    if (subcommand === "open") {
+      delete env.CLAUDE_CODE_SESSION_ID;
+      delete env.CODEX_THREAD_ID;
+      delete env.GROK_SESSION_ID;
+    }
     return spawnHyperFramesCli(cliBin, subcommand, args, env, opts);
   }
 

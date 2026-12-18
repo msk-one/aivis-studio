@@ -279,7 +279,7 @@ describe("CLI & End-to-End Orchestrator", () => {
     expect(scrubbed).not.toContain(fakeHeygenKey);
   });
 
-  it("runEdit opens HyperFrames Desktop App and falls back cleanly to Browser Studio", async () => {
+  it("runEdit defaults to browser and hands off independent copies only on request", async () => {
     const editRunDir = path.join(tmpDir, "edit_workflow_run");
     const proj9x16 = path.join(editRunDir, "projects", "9x16");
     await mkdir(proj9x16, { recursive: true });
@@ -304,47 +304,21 @@ describe("CLI & End-to-End Orchestrator", () => {
       runDir: editRunDir,
       format: "9x16",
       runner: desktopRunner,
+      preferBrowser: false,
     });
     expect(desktopRes.openedWith).toBe("desktop-app");
-    expect(desktopRes.projectDir).toBe(path.resolve(proj9x16));
+    expect(desktopRes.projectDir).not.toBe(path.resolve(proj9x16));
     expect(desktopRunner.runRaw).toHaveBeenCalledWith(
       "open",
-      [path.resolve(proj9x16), "--json"],
+      [desktopRes.projectDir, "--json"],
       { timeoutMs: 30_000 },
     );
 
-    // Fallback to browser-studio when Desktop App is not installed (opened: false)
-    const fallbackRunner: HyperFramesRunner = {
-      mode: "local",
-      runRaw: vi
-        .fn()
-        .mockResolvedValueOnce({
-          exitCode: 1,
-          stdout: JSON.stringify({ opened: false }),
-          stderr: "Desktop app not installed",
-        })
-        .mockResolvedValueOnce({ exitCode: 0, stdout: "", stderr: "" }),
-      lint: vi.fn(),
-      check: vi.fn(),
-      snapshot: vi.fn(),
-      render: vi.fn(),
-      timeline: vi.fn(),
-      doctor: vi.fn(),
-    };
+    const missing = { ...desktopRunner, runRaw: vi.fn().mockResolvedValue({ exitCode: 1, stdout: "{}" }) };
+    await expect(runEdit({ runDir: editRunDir, runner: missing, preferBrowser: false }))
+      .rejects.toThrow("Could not open HyperFrames Desktop");
+    expect(missing.runRaw).toHaveBeenCalledTimes(1);
 
-    const fallbackRes = await runEdit({
-      runDir: editRunDir,
-      format: "9x16",
-      runner: fallbackRunner,
-    });
-    expect(fallbackRes.openedWith).toBe("browser-studio");
-    expect(fallbackRunner.runRaw).toHaveBeenNthCalledWith(
-      2,
-      "preview",
-      [path.resolve(proj9x16)],
-    );
-
-    // Direct browser-studio mode via preferBrowser (--browser)
     const browserOnlyRunner: HyperFramesRunner = {
       mode: "local",
       runRaw: vi.fn().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" }),
@@ -359,7 +333,6 @@ describe("CLI & End-to-End Orchestrator", () => {
     const browserRes = await runEdit({
       runDir: editRunDir,
       format: "9x16",
-      preferBrowser: true,
       runner: browserOnlyRunner,
     });
     expect(browserRes.openedWith).toBe("browser-studio");
