@@ -71,6 +71,13 @@ function styleSource(styles: Record<string, string>) {
     " }}"
   );
 }
+function savedScale(style: Record<string, string>) {
+  if (style.scale === undefined) return 1;
+  const value: string | number = JSON.parse(style.scale);
+  if (typeof value === "number") return value;
+  if (value === "none") return 1;
+  return value.endsWith("%") ? Number(value.slice(0, -1)) / 100 : Number(value);
+}
 export function compileKino(html: string, captionEdits: unknown = []) {
   const project = parseSource(html);
   const { root, elements, duration, motions, data } = project;
@@ -166,11 +173,11 @@ export function compileKino(html: string, captionEdits: unknown = []) {
     const name = id(el) || key(el) || tag;
     if (!allowed.has(tag)) unsupported(name, "Unknown element " + tag + ".");
     used.add(el);
-    const style = tag === "audio" ? {} : styles.forElement(el);
+    const style: Record<string, string> = tag === "audio" ? {} : styles.forElement(el);
     const matching = motions.filter((m) => m.target === id(el));
     const manual = attr(el, "data-hf-studio-motion");
     const tweens = manual ? [...matching, studioMotion(manual, name)] : matching;
-    Object.assign(style, extraStyle, motionStyles(tweens, layer.from, fps));
+    Object.assign(style, extraStyle, motionStyles(tweens, layer.from, fps, savedScale(style)));
     const args: string[] = [];
 
     if (el.namespaceURI.endsWith("svg") && id(el)) args.push("id={" + literal(id(el)) + "}");
@@ -363,6 +370,7 @@ export function compileKino(html: string, captionEdits: unknown = []) {
         motions.filter((m) => m.target === id(motion)),
         from,
         fps,
+        savedScale(styles.forElement(motion)) * savedScale(styles.forElement(primary)),
       );
       if (wrap.opacity) camera.opacity = wrap.opacity;
       jsx = render(primary, layer, camera);

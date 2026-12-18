@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import { applyChanges } from "../src/editor/changes.js";
 import { handleEditor } from "../src/editor/server.js";
 import { compileKino } from "../src/kino/compile.js";
 import { openKino, sameTiming } from "../src/kino/open.js";
@@ -60,6 +61,25 @@ describe("Kino source", () => {
     });
     expect(syntax.diagnostics).toEqual([]);
   });
+  it("combines saved title and scene scales with their editable animation keyframes", () => {
+    const pop = html
+      .replace("opacity:0,y:12", "opacity:0,scale:0.86")
+      .replace("opacity:1,y:0", "opacity:1,scale:1");
+    const edited = applyChanges(pop, [
+      { target: "heading", property: "scale", value: "1.5" },
+      { target: "motion", property: "scale", value: "1.25" },
+    ]);
+    const { source } = compileKino(edited);
+    expect(source).toContain("scale: interpolate(frame, [0, 6], [1.29, 1.5]");
+    expect(source).toContain("scale: interpolate(frame, [0, 90], [1.25, 1.3]");
+  });
+  it("keeps both scales when the camera and video share one Kino layer", () => {
+    const styled = html.replace("<style>", "<style>.scene-motion-wrap{scale:125%}");
+    const edited = applyChanges(styled, [{ target: "clip", property: "scale", value: "1.5" }]);
+    expect(compileKino(edited).source).toContain(
+      "scale: interpolate(frame, [0, 90], [1.875, 1.95]",
+    );
+  });
   it("retains saved caption overrides, custom fonts and hand-authored motion", () => {
     const attr = JSON.stringify({
       start: 0,
@@ -108,6 +128,14 @@ describe("Kino source", () => {
         html.replace('src="assets/brand.png"', 'src="assets/brand.png" onload="alert(1)"'),
       ),
     ).toThrow(/onload/);
+  });
+  it("samples an automation endpoint at the last playable frame with no fade-out", () => {
+    const points = [
+      { t: 0, v: 0.2 },
+      { t: 3, v: 0.8 },
+    ];
+    const automation = JSON.stringify({ lanes: [{ target: "volume", points }] });
+    expect(volumeCurve(1, automation, 0, 0, 90, 30)).toContain("[0, 89], [0.2, 0.79333]");
   });
   it("maps ducking and fades to local gain keyframes", () => {
     const automation = JSON.stringify({

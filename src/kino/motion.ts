@@ -34,7 +34,7 @@ export function studioMotion(raw: string, target: string): Tween {
   };
 }
 
-export function motionStyles(motions: Tween[], firstFrame: number, fps: number) {
+export function motionStyles(motions: Tween[], firstFrame: number, fps: number, savedScale = 1) {
   const tracks = new Map<string, Curve>();
   const styles: Record<string, string> = {};
   for (const m of motions) {
@@ -99,11 +99,15 @@ export function motionStyles(motions: Tween[], firstFrame: number, fps: number) 
     }
   }
   for (const [name, points] of tracks) {
+    // CSS scale multiplies GSAP's transform. Keep Kino's keyframes directly editable.
+    if (name.startsWith("scale") && savedScale !== 1) {
+      for (const [frame, v] of points) points.set(frame, +(v * savedScale).toFixed(8));
+    }
     const code = curve(points);
     if (name === "x" || name === "y") continue;
     if (name === "rotate" || name === "rotation") styles.rotate = code + ' + "deg"';
-    else if (name === "scaleX") styles.scale = code + ' + " 1"';
-    else if (name === "scaleY") styles.scale = '"1 " + ' + code;
+    else if (name === "scaleX") styles.scale = `${code} + " ${savedScale}"`;
+    else if (name === "scaleY") styles.scale = `"${savedScale} " + ${code}`;
     else styles[name] = code;
   }
   if (tracks.has("x") || tracks.has("y")) {
@@ -142,10 +146,9 @@ export function volumeCurve(
     ).toFixed(5);
   }
   if (a) points.set(a, 0);
-  if (b < last) {
-    points.set(b, 0);
-    points.set(last, 0);
-  }
+  if (b < last) points.set(b, 0);
+  // A point beyond the clip can still define the ramp at the last playable frame.
+  if (b < last || sorted.at(-1)![0] > last) points.set(last, 0);
   for (const f of points.keys()) {
     if (f > last) points.delete(f);
     else points.set(f, value(f));
