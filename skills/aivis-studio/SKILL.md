@@ -5,15 +5,15 @@ description: Plan and edit 9:16 and 16:9 gameplay videos from AIVIS Stage 1 mani
 
 # AIVIS Studio
 
-AIVIS Stage 1 indexes footage and lists the clips in `manifest.json`. Studio turns those clips into two editable HyperFrames projects and exports videos, publishing copy, and subtitles when speech is available.
+AIVIS Stage 1 indexes footage and lists the clips in `manifest.json`. Studio builds a vertical and a landscape project from the same plan. You can deliver the finished videos, open a timeline for review or export an editable Kino project.
 
 ## Check the installation
 
-`npx skills add msk-one/aivis-studio` installs this guide. For the CLI, download the installer from [Releases](https://github.com/msk-one/aivis-studio/releases/latest). Run `install.sh` with Bash on macOS or Linux, or `install.ps1` with PowerShell on Windows. The installer includes HyperFrames and the assets, so you can skip cloning the repo.
+`npx skills add msk-one/aivis-studio` installs this guide. Check that the CLI is also available. For a [release](https://github.com/msk-one/aivis-studio/releases/latest), run `install.sh` in Bash on macOS or Linux, or `install.ps1` in PowerShell on Windows. The installer includes HyperFrames and the media assets.
 
 Use the installed `aivis-studio` command outside the checkout. Running `npx aivis-studio` there can return a registry 404.
 
-For development, follow the [build instructions](https://github.com/msk-one/aivis-studio#option-3-build-from-source-contributors). From the repo root, replace `aivis-studio` in the examples with `node dist/cli.js` or `npx aivis-studio` to test your build.
+If the installed version lacks a requested command, check `aivis-studio --help` and the [source build instructions](https://github.com/msk-one/aivis-studio#build-from-source). From the repository root, replace `aivis-studio` in the examples with `node dist/cli.js` to run the local build.
 
 ```bash
 aivis-studio doctor
@@ -35,19 +35,21 @@ The director plans the cut, suggests repairs, and drafts the publishing copy. Th
 
 - Pass `--tts-provider none` to skip **narration**, or select `elevenlabs` or `heygen`. The `auto` setting first checks for HeyGen credentials (`HEYGEN_API_KEY` or a saved login) in HeyGen mode. Otherwise it uses ElevenLabs if `ELEVENLABS_API_KEY` is set, or skips narration.
 - Check a **brand kit** with `aivis-studio brand inspect --style ./examples/brands/esports-kinetic` from the repo root or installation folder. The default install folder is `~/.local/share/aivis-studio` on macOS and Linux or `%LOCALAPPDATA%\Programs\aivis-studio` on Windows. Pass the same `--style` path to `plan` or `produce`. For an example with font settings, colors, and a logo, see `examples/brands/studio-dark`.
-- The planner selects **up to eight clips** by default (`--max-clips 8`). It favors variety across creators, source videos, pacing, and opening shots. For a feature callout, use `kind: "feature_box"` and `position: "top_right"` on a `heroOverlays` entry in `blueprint.json`. Keep the headline to two to four words to leave room for the game interface.
+- The planner selects **up to eight clips** by default (`--max-clips 8`). It favors variety across creators, source videos, pacing, and opening shots. For an optional feature callout, edit `blueprint.json` after `plan`. Use `kind: "feature_box"` and `position: "top_right"` on a `heroOverlays` entry. Keep the headline to two to four words to leave room for the game interface.
 - When speech is available, 9:16 burns in **captions** by default (`--no-burn-captions-9x16` to disable). For 16:9, opt in with `--burn-captions-16x9`. When the project has subtitle cues, look in `publish/` for `subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
-- Use `--bgm-file <path>` for **local music**. Pass `--generative-graphics` to generate badges and thumbnails with Nano Banana 3.
+- Use `--bgm-file <path>` for **local music**. With a Google API key, `--generative-graphics` can generate badges and thumbnails with Nano Banana 3.
 
-For a topic playbook, run the following command with your own topic. It looks for YouTube videos and Shorts with at least 250,000 views. Add `--reference-video <path>` to measure a local video with HyperFrames. Pass `--playbook ./research/demo/playbook.json` to `plan` or `produce` to guide the director's choice of opening shot and pacing.
+Replace `Arcade racing` with the user's topic to find YouTube videos and Shorts with at least 250,000 views. Add `--reference-video <path>` to measure a local video with HyperFrames. Pass `--playbook ./research/demo/playbook.json` to `plan` or `produce` to guide the director's choice of opening shot and pacing.
 
 ```bash
-aivis-studio research --topic "Arcade racing" --min-views 250000 --director-model fable-5.2 --output ./research/demo
+aivis-studio research --topic "Arcade racing" --min-views 250000 --output ./research/demo
 ```
 
-## Choose one workflow
+## Choose a workflow
 
-Start with a Stage 1 manifest and its clips. For raw footage, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. With `--input`, both `plan` and `produce` run Stage 1 automatically. Indexing needs `GEMINI_API_KEY` or `GOOGLE_API_KEY` even if the director uses a subscription. Use a fresh output folder for each run.
+Use `produce` for finished videos. To review the cut or trim clips first, run `plan` and `compose`, then open the requested timeline in the browser.
+
+Start with a Stage 1 manifest and its clips. For raw footage, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. With `--input`, both `plan` and `produce` run Stage 1 automatically. Install `uv` first. Studio uses `uv run` when it can't find the Stage 1 virtual environment. To prepare it ahead of time, use `aivis-studio setup --bootstrap-stage1`. Indexing sends footage to Gemini and needs `GEMINI_API_KEY` or `GOOGLE_API_KEY` even if the director uses a subscription. Use a fresh output folder for each run.
 
 ### Produce both videos in one command
 
@@ -67,7 +69,7 @@ aivis-studio produce \
 
 ### Edit the timelines before rendering
 
-Use these steps instead of `produce` to review the cut in Studio. They use your configured director and the same run folder throughout.
+Use the same run folder for each step. These examples use the director selected during setup.
 
 1. After planning, review `BRIEF.md`, `STORYBOARD.md`, `SCRIPT.md`, and `edl.json` in the run folder. To change the plan before compiling, edit `blueprint.json`.
    ```bash
@@ -77,10 +79,12 @@ Use these steps instead of `produce` to review the cut in Studio. They use your 
    ```bash
    aivis-studio compose --run ./runs/edit --tts-provider none
    ```
-3. Open the browser editor. Use **Ask AIVIS** or select a title and choose **Comment with AIVIS**. Choose **Apply** to save the changes in the open format. One Undo reverses the entire request. Use the timeline for cuts and clip order. Repeat with `--format 16x9` for landscape. Inspect the saved timelines with `aivis-studio catch-up --run ./runs/edit`. The optional `--desktop` flag opens a separate copy in HyperFrames Desktop. Changes to that copy stay outside the run’s timelines.
+3. Open the cut in the browser. For a request about a specific element, select it and choose **Comment with AIVIS**. For the whole cut, use **Ask AIVIS**. The director receives the prompt, recent messages, selection, playhead time and editable properties. **Apply** saves changes to the open format. One Undo reverses the request.
    ```bash
    aivis-studio edit --run ./runs/edit --format 9x16
    ```
+   Use the timeline for cuts and clip order. To review the other format, repeat the command with `--format 16x9`. Inspect saved edits with `aivis-studio catch-up --run ./runs/edit`. Add `--desktop` to `edit` only for a separate copy in HyperFrames Desktop. The copy lives in `handoffs/`. Desktop edits leave the browser timelines unchanged.
+
 4. Check both layouts. The critic runs HyperFrames lint and layout checks, captures frames, and scores the images. Use `--max-repairs 0` to preserve manual edits. For automatic repairs, copy `projects/` outside the run folder first, then omit that flag. A repair can rebuild both projects.
    ```bash
    aivis-studio critique --run ./runs/edit --max-repairs 0
@@ -94,14 +98,14 @@ If the user requests a share link, use `aivis-studio share --run ./runs/edit --f
 
 ## Export to Kino
 
-Run `aivis-studio kino export --run ./runs/edit --format 9x16` or choose **Export for Kino** in the AIVIS panel. Pass the run folder you used for `compose` or `produce`. The command exports the saved vertical project locally. Use `--format 16x9` for landscape. Keep the folder at the printed path with its media and editable `App.tsx`.
+Run `aivis-studio kino export --run ./runs/edit --format 9x16` or open **Ask AIVIS** in the browser editor and choose **Export for Kino**. Pass the run folder you used for `compose` or `produce`. The command exports the saved vertical project locally. Use `--format 16x9` for landscape. Keep the folder at the printed path with its media and editable `App.tsx`.
 
-For a local export, stop here. When the user asks to open the project in Kino, choose **Open in Kino** or run `aivis-studio kino open --package "<export folder>"` with the printed path. Opening requires paid Kino Desktop with the [MCP connection](https://kino.ai/docs/mcp) enabled. Kino may upload lower-resolution copies of the media. The command checks the imported timeline against the exported layer times. Inspect any transitions listed in the export warnings. Edits stay in the new Kino project.
+For a local export, stop here. When the user asks to open the project in Kino, choose **Open in Kino** or run `aivis-studio kino open --package "<export folder>"` with the printed path. Opening requires paid Kino Desktop with the [MCP connection](https://kino.ai/docs/mcp) enabled. Kino may upload lower-resolution copies of the media. The command checks the imported timeline against the exported layer times. Review any shader transitions named in the export warnings. Kino uses editable React approximations for these effects. Edits stay in the new Kino project.
 
 ## Check the AIVIS videos
 
-After `render` or `produce`, open `publish/final_9x16.mp4` and `publish/final_16x9.mp4` in the run folder. Review `publish/qa_certificate.json` and `publish/PUBLISH.md` alongside the videos. When rerunning any stage below, pass the original output folder with `--run ./runs/demo` or `--run ./runs/edit`.
+After `render` or `produce`, open `publish/final_9x16.mp4` and `publish/final_16x9.mp4` in the run folder. Listen for jumps in volume. Check the opening shot and make sure titles leave the game interface visible in both formats. Review `publish/qa_certificate.json` and `publish/PUBLISH.md` alongside the videos. When rerunning any stage below, pass the original output folder with `--run ./runs/demo` or `--run ./runs/edit`.
 
-- Check `overallPassed` and `hyperframesMode`. Read `vertical.critic.scores` and `landscape.critic.scores`. The default minimum is 82 overall and 75 per criterion. If the score is zero and the notes say the critic never ran, run `critique --max-repairs 0`, then `render` to refresh the certificate.
+- Check `overallPassed` and confirm that `hyperframesMode` matches the requested mode (`local` or `heygen`). Read `vertical.critic.scores` and `landscape.critic.scores`. The default minimum is 82 overall and 75 per criterion. If the score is zero and the notes say the critic never ran, run `critique --max-repairs 0`, then `render` to refresh the certificate.
 - In each `postVerify` result, check for loudness between -16.5 and -12.0 LUFS and a `blackFrameRatio` below 0.08.
 - If `overallPassed` is false, read `failingCriteria` and `postVerify.issues`. Fix the timeline in Studio or edit `blueprint.json` and rerun `compose`. Back up manual edits outside the run folder before rebuilding. Run `critique --max-repairs 0` and `render` again to verify the fix.

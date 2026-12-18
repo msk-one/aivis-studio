@@ -1,39 +1,31 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Report a vulnerability
 
-If you discover a security vulnerability in **AIVIS Studio**, please report it responsibly via GitHub Security Advisories on the repository rather than opening a public issue. Include:
+Should you discover any security issues with AIVIS Studio, please report them to us privately via GitHub Security Advisories. Do not include information about the issue in a public GitHub issue.
 
-- Affected module or CLI command
-- Reproduction steps or proof of concept
-- Potential impact and suggested remediation (if known)
+Use the repository's [security page](https://github.com/msk-one/aivis-studio/security). Tell us which command or part of the editor is affected, how to reproduce the issue and what could happen. If you have a fix in mind, include it. Ensure no passwords, other sensitive information, or non-public video clips are included.
 
-Please allow reasonable time for investigation and a coordinated fix before public disclosure.
+Please give us time to investigate and coordinate a fix before you publish the details.
 
----
+## What leaves your machine
 
-## Security Architecture & Guarantees
+- **Manual edits and local renders.** HyperFrames uses Chrome, FFmpeg and the files in your project. The default `HYPERFRAMES_MODE=local` removes HeyGen credentials and `HYPERFRAMES_API_KEY` from the HyperFrames child process. [The runner](src/hyperframes/oss-runner.ts) checks which commands and options the selected mode permits.
+- **AI requests.** The director uses the provider you selected. A request from the [browser editor](src/editor/server.ts) includes the prompt, recent messages, selected element, playhead position and editable properties. Planning can send clip descriptions and filmstrips to the director. With `GEMINI_API_KEY` set, the [visual critic](src/critic/rubric.ts) sends sampled frames and contact sheets to Gemini first. Without that key, or after certain access or quota errors, it can use the selected director. The optional `--generative-graphics` flag also uses Gemini for badges and thumbnails.
+- **Footage and narration.** Stage 1 uploads video for Gemini to index. Using an existing manifest skips that step. Narration sends script text to ElevenLabs or HeyGen, depending on your settings. Topic research sends search terms to YouTube.
+- **HeyGen.** Use `HYPERFRAMES_MODE=heygen` or `--hf-mode heygen` to enable cloud rendering, sharing, the media catalog and other HeyGen commands. You can set a project credit limit with `HYPERFRAMES_CREDIT_LIMIT` or `--hf-credit-limit`.
+- **Kino.** Exporting saves a local copy. Opening it connects to Kino Desktop on the same machine and imports the media into a new project. Kino may [upload lower-resolution copies](https://kino.ai/docs/storage). Treat the editable `App.tsx` as source code and open packages you trust.
 
-AIVIS Studio applies defense-in-depth across AI planning, local file access, HTML/CSS compilation, and subprocess execution:
+## Credentials and files
 
-1. **Secret Redaction (`src/security.ts`)**
-   - All CLI error handlers and diagnostics scrub known API key patterns (`AIza...`, `sk-...`, `sk-ant-...`, `sk_...`, `Bearer ...`, `x-goog-api-key`, `x-api-key`, `xi-api-key`, query parameters) and configured runtime secrets (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, `HEYGEN_API_KEY`) via `redactSecrets()` before writing to stdout/stderr.
-   - `.env` files are gitignored; only `.env.example` placeholder templates are committed.
+[`redactSecrets()`](src/security.ts) masks configured secrets and common API key, bearer token, header and query parameter patterns in diagnostics. Check logs before sharing them. Keep real values in the environment or an ignored `.env` file. Use [`.env.example`](.env.example) for placeholders.
 
-2. **Explicit Local vs. Cloud Mode Scoping (`src/hyperframes/`)**
-   - In the default `HYPERFRAMES_MODE=local` mode, HyperFrames child processes omit cloud credentials (`HEYGEN_*`, `HYPERFRAMES_API_KEY`) and restrict commands to local operations (`lint`, `check`, `snapshot`, `preview`, `open`, `catch-up`, `render`, `timeline`, `audio`, `beats`, `normalize-audio`, `doctor`).
-   - Cloud features (`cloud`, `share`, `auth`, `media-use`, `templates`) require explicitly opting in with `HYPERFRAMES_MODE=heygen` or `--hf-mode heygen`, and support per-project credit caps via `HYPERFRAMES_CREDIT_LIMIT` / `--hf-credit-limit`.
+`ensureWithinDirectory` checks paths against the intended folder, including traversal attempts and links that lead outside it. The [brand kit loader](src/brand/style-kit.ts) skips symbolic links and limits text and token files to 512 KB and inline SVGs to 24 KB.
 
-3. **Path Traversal & Symlink Containment (`ensureWithinDirectory`)**
-   - Manifest clip paths, media outputs, Brand Style Kit scans, YouTube research thumbnail downloads, and project asset writes are resolved and verified against their target root directory, blocking `..` traversal, null bytes, cross-drive escapes, and symlinks pointing outside the allowed root.
+The [overlay sanitizer](src/compiler/overlay-sanitizer.ts) filters generated HTML and CSS before compilation. The brand loader also checks CSS and inline SVG logos. These checks restrict tags, attributes, CSS properties and URLs.
 
-4. **Director Overlay & Brand Style Kit Sanitization (`src/compiler/overlay-sanitizer.ts`, `src/brand/style-kit.ts`)**
-   - Optional AI-authored `customHtmlFragment` / `customCss` fields and imported Brand Style Kit CSS/inline `<svg>` logos are filtered through strict tag, attribute, CSS property, and URL allowlists prior to compilation, preventing script injection, `data:` / `javascript:` URIs, external URL exfiltration, or unsafe event handlers.
-   - Brand Style Kit directory walks skip symbolic links (`lstatSync`) and enforce bounded file size limits (`<= 512 KB` for text/token files, `<= 24 KB` for inline SVGs).
+[YouTube discovery](src/research/youtube-discovery.ts) validates video IDs before using them in URLs or filenames. It limits response sizes and sets a 15-second timeout on requests.
 
-5. **Research Discovery Hardening (`src/research/youtube-discovery.ts`)**
-   - Benchmark YouTube video IDs are strictly validated against `/^[A-Za-z0-9_-]{6,20}$/` before constructing URLs or local filenames; fetches enforce 15-second timeouts (`AbortSignal.timeout`) and strict payload size caps.
+## Dependencies
 
-6. **Self-Contained Local Vendor Assets & Dependency Hygiene**
-   - Compiled `9x16` and `16x9` HyperFrames projects bundle local vendor assets (`assets/vendor`) and generated media rather than relying on external runtime CDN scripts.
-   - Dependencies are pinned to semver ranges (no floating `"latest"` tags) and audited via `npm audit` to maintain `0` known vulnerabilities.
+Compiled projects include local scripts and fonts under `assets/vendor/`. Check the installed dependency tree with `npm audit` when reviewing a dependency change.
