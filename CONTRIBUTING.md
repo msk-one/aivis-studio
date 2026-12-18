@@ -24,9 +24,9 @@ node dist/cli.js doctor
 
 If you already cloned the repository without its submodules, run `git submodule update --init --recursive` before setup.
 
-You can run the tests without provider credentials. To try a real edit, run `node dist/cli.js setup --local` and follow the [browser workflow](README.md#edit-a-saved-cut).
+You can run the tests without provider credentials. To try a real edit, run `node dist/cli.js setup --local` and follow the [first cut instructions](README.md#make-your-first-cut) for your recordings or manifest.
 
-Run `npm run build` after changing TypeScript in `src/`. For changes to the bundled editor under `editor/` or its build hooks in `scripts/build-editor.mjs`, run `npm run build:editor` and rerun `node dist/cli.js edit --run ./runs/edit --format 9x16` with the folder of a composed project. The hooks apply to the pinned HyperFrames source during the build.
+Run `npm run build` after changing TypeScript in `src/`. For changes to the bundled editor under `editor/` or its build hooks in `scripts/build-editor.mjs`, run `npm run build:editor` and rerun `node dist/cli.js edit --run ./runs/race --format 9x16` with the folder of a composed project. The hooks apply to the pinned HyperFrames source during the build.
 
 ## Write and test a change
 

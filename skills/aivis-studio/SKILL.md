@@ -33,10 +33,10 @@ The director plans the cut, suggests repairs, and drafts the publishing copy. Th
 | `astra-6.3` (`gpt-6.3-astra`) | `OPENAI_API_KEY` | `codex login` |
 | `fable-5.2` (`claude-fable-5-2`) | `ANTHROPIC_API_KEY` | `claude auth login` |
 
-- Pass `--tts-provider none` to skip **narration**, or select `elevenlabs` or `heygen`. The `auto` setting first checks for HeyGen credentials (`HEYGEN_API_KEY` or a saved login) in HeyGen mode. Otherwise it uses ElevenLabs if `ELEVENLABS_API_KEY` is set, or skips narration.
+- Pass `--tts-provider none` to skip **narration**, or select `elevenlabs` or `heygen`. The `auto` setting first checks for HeyGen credentials (`HEYGEN_API_KEY` or a saved `hyperframes auth login` session) in HeyGen mode. Otherwise it uses ElevenLabs if `ELEVENLABS_API_KEY` is set, or skips narration.
 - Check a **brand kit** with `aivis-studio brand inspect --style ./examples/brands/esports-kinetic` from the repo root or installation folder. The default install folder is `~/.local/share/aivis-studio` on macOS and Linux or `%LOCALAPPDATA%\Programs\aivis-studio` on Windows. Pass the same `--style` path to `plan` or `produce`. For an example with font settings, colors, and a logo, see `examples/brands/studio-dark`.
 - The planner selects **up to eight clips** by default (`--max-clips 8`). It favors variety across creators, source videos, pacing, and opening shots. For an optional feature callout, edit `blueprint.json` after `plan`. Use `kind: "feature_box"` and `position: "top_right"` on a `heroOverlays` entry. Keep the headline to two to four words to leave room for the game interface.
-- When speech is available, 9:16 burns in **captions** by default (`--no-burn-captions-9x16` to disable). For 16:9, opt in with `--burn-captions-16x9`. When the project has subtitle cues, look in `publish/` for `subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
+- When a transcript or narration provides subtitle cues, 9:16 burns in **captions** by default (`--no-burn-captions-9x16` to disable). For 16:9, opt in with `--burn-captions-16x9`. When the project has subtitle cues, look in `publish/` for `subtitles.srt`, `subtitles_16x9.srt`, `subtitles_9x16.srt`, and `subtitles.vtt`.
 - Use `--bgm-file <path>` for **local music**. With a Google API key, `--generative-graphics` can generate badges and thumbnails with Nano Banana 3.
 
 Replace `Arcade racing` with the user's topic to find YouTube videos and Shorts with at least 250,000 views. Add `--reference-video <path>` to measure a local video with HyperFrames. Pass `--playbook ./research/demo/playbook.json` to `plan` or `produce` to guide the director's choice of opening shot and pacing.
@@ -85,7 +85,7 @@ Use the same run folder for each step. These examples use the director selected 
    ```
    Use the timeline for cuts and clip order. To review the other format, repeat the command with `--format 16x9`. Inspect saved edits with `aivis-studio catch-up --run ./runs/edit`. Add `--desktop` to `edit` only for a separate copy in HyperFrames Desktop. The copy lives in `handoffs/`. Desktop edits leave the browser timelines unchanged.
 
-4. Check both layouts. The critic runs HyperFrames lint and layout checks, captures frames, and scores the images. Use `--max-repairs 0` to preserve manual edits. For automatic repairs, copy `projects/` outside the run folder first, then omit that flag. A repair can rebuild both projects.
+4. Check both layouts. The critic runs HyperFrames lint and layout checks, captures frames, and scores the images. With `GEMINI_API_KEY` set, Gemini receives the frames first, even if another director planned the edit. See the [security policy](https://github.com/msk-one/aivis-studio/blob/main/SECURITY.md) for provider details. Use `--max-repairs 0` to preserve manual edits. For automatic repairs, copy `projects/` outside the run folder first, then omit that flag. A repair can rebuild both projects.
    ```bash
    aivis-studio critique --run ./runs/edit --max-repairs 0
    ```

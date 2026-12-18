@@ -35,7 +35,7 @@ The director is the model that plans the cut and handles edit requests. [AIVIS S
 
 Install **Node.js 22 or later**, **FFmpeg** with **FFprobe**, and **Chrome or Chromium**. Make sure your terminal can find `node`, `ffmpeg` and `ffprobe`. If Studio can't find the browser, set `CHROME_PATH` to its executable.
 
-These examples follow `main`. You can install a release or [build from source](#build-from-source) to get the latest changes.
+Install a release for a prebuilt editor. For the latest changes on `main`, [build from source](#build-from-source).
 
 ### Install a release
 
@@ -92,9 +92,9 @@ If you have a Stage 1 `manifest.json`, keep its clips with it. You can skip inde
 
 For a folder of recordings, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. Both `plan` and `produce` run Stage 1 when you use `--input`. Install [uv](https://docs.astral.sh/uv/) for the Python environment and set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Indexing sends footage to Gemini and needs a Google key even when your director uses a subscription.
 
-For a Google Drive folder, install the `gdrive` CLI and sign in with an account that can read it. Pass the folder URL or ID to `--input`.
+For a Google Drive folder, use the [Stage 1 Drive integration](https://github.com/msk-one/aivis#prerequisites). Run `gdrive auth login` with an account that can read the folder. Pass the folder URL or ID to `--input`.
 
-Choose a fresh output folder for each cut. This Bash example uses the director you chose during setup. In PowerShell, put the command on one line and remove the trailing backslashes.
+Choose a fresh output folder for each cut. To review before rendering, [skip ahead to the manual steps](#edit-a-saved-cut). For both finished videos, use `produce`. This Bash example uses the director you chose during setup. In PowerShell, put the command on one line and remove the trailing backslashes.
 
 ```bash
 aivis-studio produce \
@@ -111,12 +111,17 @@ Open `./runs/race/publish/final_9x16.mp4` for the vertical cut and `final_16x9.m
 
 ## Edit a saved cut
 
-To review a cut before rendering, run `plan` and `compose` separately. If you already made the race video above, skip the next code block and run `aivis-studio edit --run ./runs/race --format 9x16`. Use `./runs/race` in place of `./runs/edit` for the rest of this guide.
+If you ran `produce` above, skip the next two commands. Otherwise, plan the cut and compose the timelines in a fresh folder.
 
 ```bash
-aivis-studio plan --manifest ./stage1/manifest.json --scenario "Show the last lap with the original sound." --output ./runs/edit
-aivis-studio compose --run ./runs/edit --tts-provider none
-aivis-studio edit --run ./runs/edit --format 9x16
+aivis-studio plan --manifest ./stage1/manifest.json --scenario "Show the last lap with the original sound." --output ./runs/race
+aivis-studio compose --run ./runs/race --tts-provider none
+```
+
+Open the vertical timeline. Both workflows use the same run folder from here on.
+
+```bash
+aivis-studio edit --run ./runs/race --format 9x16
 ```
 
 Play back the edit in your web browser. If a title disappears too quickly, select it and ask “Hold this title for another half second and lower the pop sound by 20%.”
@@ -128,9 +133,9 @@ AIVIS can change existing text, styling, position, title animation and timing, v
 ### Review and render
 
 ```bash
-aivis-studio catch-up --run ./runs/edit
-aivis-studio critique --run ./runs/edit --max-repairs 0
-aivis-studio render --run ./runs/edit
+aivis-studio catch-up --run ./runs/race
+aivis-studio critique --run ./runs/race --max-repairs 0
+aivis-studio render --run ./runs/race
 ```
 
 `catch-up` shows the changes Studio read from the timelines. **Keep `--max-repairs 0` after manual edits.** Automatic repairs can rebuild both projects. If you want to try them, back up `projects/` outside the run folder first. The render step reads the saved timelines, including trims, and masters the audio to -14 LUFS.
@@ -148,7 +153,7 @@ In the browser editor, choose **Ask AIVIS** and then **Export for Kino**. This s
 In Bash, this command saves the local export path in `folder`.
 
 ```bash
-folder="$(aivis-studio kino export --run ./runs/edit --format 9x16)"
+folder="$(aivis-studio kino export --run ./runs/race --format 9x16)"
 ```
 
 Run the next command only when you're ready to import the package.
@@ -177,6 +182,8 @@ Run that example in the repository or the installation folder. The installer def
 To customize Studio Dark, copy the kit and change `accentHex` in `BRAND.md` and `--studio-accent` in `tokens.css` together. Point `--style` at your copy when you run `brand inspect`, `plan` or `produce`.
 
 Studio can also read `frame.md`, `tokens.json`, HTML and CSS token sheets, local WOFF2, TTF and OTF fonts, and SVG or PNG logos. You can point it at a design folder from Claude Design or Claude Code.
+
+### Add a feature callout
 
 For a feature callout, add an object to the `heroOverlays` array in `blueprint.json` between `plan` and `compose`. This example shows a two-word label in the top right for the first two seconds of the opening scene. Give each callout a unique ID and keep it within the scene.
 
@@ -224,14 +231,14 @@ To keep the original game audio without narration, pass `--tts-provider none`. A
 | --- | --- |
 | `auto` | Tries HeyGen in HeyGen mode with credentials, then ElevenLabs if configured. Otherwise skips narration. |
 | `elevenlabs` | Uses `ELEVENLABS_API_KEY` and word timestamps for captions. Set `ELEVENLABS_VOICE_ID` and `ELEVENLABS_MODEL_ID` to choose the voice and model. |
-| `heygen` | Uses Starfish in HeyGen mode with `HEYGEN_API_KEY` or a saved login. Set `HEYGEN_VOICE_ID` to choose a voice. |
+| `heygen` | Uses Starfish in HeyGen mode with `HEYGEN_API_KEY` or a saved `hyperframes auth login` session. Set `HEYGEN_VOICE_ID` to choose a voice. |
 | `none` | Uses gameplay sound and available clip transcripts. |
 
 ### Local and cloud rendering
 
 The default `--hf-mode local` uses Chrome and FFmpeg. AIVIS removes HeyGen credentials from the HyperFrames process. The director, footage indexing and optional narration services have their own credentials.
 
-Use `--hf-mode heygen` or `HYPERFRAMES_MODE=heygen` for Starfish voices, the media catalog, review links or `--render-target cloud`. Set a project credit limit with `--hf-credit-limit <n>`.
+Use `--hf-mode heygen` or `HYPERFRAMES_MODE=heygen` for Starfish voices, the media catalog and review links. Rendering stays local by default. For a cloud render, pass `--hf-mode heygen --render-target cloud` to `produce` or `render`. Set a project credit limit with `--hf-credit-limit <n>`.
 
 ## Research a topic
 

@@ -26,7 +26,7 @@ This starter kit pairs a dark background with warm gold accents. The block above
 
 ## Frame the shot
 
-Keep the `STUDIO` crest in the top left. Use the top right for a label that names the feature on screen. Use two to four words. Add a second line only for a specific number or measurement. Leave the game interface clear on the left and leave room for captions near the bottom.
+Keep the `STUDIO` crest in the top left unless it covers the scoreboard or controls. Give the game interface priority. Use the top right for a label that names the feature on screen. Use two to four words. Add a second line only for a specific number or measurement. Leave room for captions near the bottom.
 
 Use `#0C0B0E` for the background, `#17151C` for cards and `#F3EAD8` for text. The gold accents are `#D4AF63` and `#F5D78E`. Use `#3D3428` for borders.
 
