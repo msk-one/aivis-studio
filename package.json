@@ -34,9 +34,10 @@
     "test": "vitest run",
     "dev": "tsx src/cli.ts",
     "generate:sfx": "tsx scripts/generate-sfx.ts",
-    "setup:hyperframes": "bun install --cwd submodules/hyperframes && bun run --cwd submodules/hyperframes build",
+    "setup:hyperframes": "bun install --cwd submodules/hyperframes && bun run --cwd submodules/hyperframes build && npm run build:editor",
     "package:release": "tsx scripts/build-release-bundle.ts",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "build:editor": "node --import tsx scripts/build-editor.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
@@ -44,11 +45,13 @@
     "@fontsource/inter": "^5.2.5",
     "@fontsource/space-grotesk": "^5.2.5",
     "@google/genai": "^3.8.0",
+    "acorn": "^8.19.2",
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
     "dotenv": "^16.4.7",
     "gsap": "^3.14.2",
     "openai": "^7.74.1",
+    "parse5": "^7.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

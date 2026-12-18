@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import type {
   HyperFramesCheckFinding,
@@ -163,12 +164,13 @@ export function resolveDefaultChromePath(config: StudioConfig): string | undefin
   if (config.chromePath && config.chromePath.trim()) {
     return config.chromePath.trim();
   }
-  if (process.platform === "win32") {
-    for (const candidate of WINDOWS_DEFAULT_CHROME_PATHS) {
-      if (existsSync(candidate)) {
-        return candidate;
-      }
-    }
+  if (process.platform === "win32") return WINDOWS_DEFAULT_CHROME_PATHS.find(existsSync);
+  if (process.platform === "darwin") {
+    const chrome = "Google Chrome.app/Contents/MacOS/Google Chrome";
+    const chromium = "Chromium.app/Contents/MacOS/Chromium";
+    return ["/Applications", join(homedir(), "Applications")]
+      .flatMap((dir) => [join(dir, chrome), join(dir, chromium)])
+      .find(existsSync);
   }
   return undefined;
 }
@@ -211,6 +213,14 @@ export function buildHyperFramesChildEnv(
   const chromePath = resolveDefaultChromePath(config);
   if (chromePath) {
     result.CHROME_PATH = chromePath;
+    // HyperFrames has its own browser overrides. Keep an explicit selection intact.
+    if (
+      !result.HYPERFRAMES_BROWSER_PATH &&
+      !result.PRODUCER_HEADLESS_SHELL_PATH &&
+      !result.PUPPETEER_EXECUTABLE_PATH
+    ) {
+      result.HYPERFRAMES_BROWSER_PATH = chromePath;
+    }
   }
 
   return result;
@@ -579,6 +589,15 @@ export function createHyperFramesRunner(config: StudioConfig): HyperFramesRunner
   ): Promise<RawOssCommandResult> {
     assertHyperFramesCommandAllowed(subcommand, args, mode);
     const env = buildHyperFramesChildEnv(config);
+    if (subcommand === "preview") {
+      env.AIVIS_STUDIO_MODEL = config.directorModel;
+      env.AIVIS_AUTH_MODE = config.directorAuthMode;
+    }
+    if (subcommand === "open") {
+      delete env.CLAUDE_CODE_SESSION_ID;
+      delete env.CODEX_THREAD_ID;
+      delete env.GROK_SESSION_ID;
+    }
     return spawnHyperFramesCli(cliBin, subcommand, args, env, opts);
   }
 

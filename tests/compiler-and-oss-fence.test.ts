@@ -218,8 +218,15 @@ describe("hyperframes: local vs heygen mode gating", () => {
     expect(env.HEYGEN_WORKSPACE_ID).toBeUndefined();
     expect(env.HYPERFRAMES_API_KEY).toBeUndefined();
     expect(env.CHROME_PATH).toBe("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
+    expect(env.HYPERFRAMES_BROWSER_PATH).toBe(config.chromePath);
     expect(env.HYPERFRAMES_NO_TELEMETRY).toBe("1");
     expect(env.PATH).toBe("C:\\Windows\\System32");
+  });
+
+  it("preserves an explicit HyperFrames browser when Studio detects Chrome", () => {
+    const config = makeConfig({ chromePath: "/custom/chrome" });
+    const env = buildHyperFramesChildEnv(config, { HYPERFRAMES_BROWSER_PATH: "/custom/shell" });
+    expect(env.HYPERFRAMES_BROWSER_PATH).toBe("/custom/shell");
   });
 });
 

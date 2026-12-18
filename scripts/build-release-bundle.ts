@@ -152,9 +152,9 @@ async function main(): Promise<void> {
       'submodules/hyperframes CLI is not built (missing packages/cli/dist/cli.js). Run "npm run setup:hyperframes" first.',
     );
   }
-  if (!existsSync(hfStudioHtml)) {
+  if (!existsSync(hfStudioHtml) || !existsSync(path.join(hfCliDir, "dist/studio/aivis.json"))) {
     throw new Error(
-      'submodules/hyperframes Visual Studio UI is missing (expected packages/cli/dist/studio/index.html). Run "npm run setup:hyperframes" first.',
+      'The bundled AIVIS editor is missing. Run "npm run setup:hyperframes" first.',
     );
   }
 
@@ -212,7 +212,7 @@ async function main(): Promise<void> {
   const posixBin = path.join(binDir, "aivis-studio");
   writeFileSync(
     posixBin,
-    '#!/usr/bin/env sh\nSCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec node "$SCRIPT_DIR/../dist/cli.js" "$@"\n',
+    '#!/usr/bin/env node\nimport { runCli } from "../dist/cli.js";\nawait runCli();\n',
     "utf8",
   );
   try {

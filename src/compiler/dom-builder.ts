@@ -468,9 +468,10 @@ function resolveHeroOverlays(
     const startSec = round3(Math.max(0.15, Math.min(rawStart, endSec - 0.55)));
 
     const innerTextWidth = Math.max(220, anchor.maxWidth - (isFeatureBox ? 36 : 64));
+    const maxHeadlinePx = isVertical && !anchor.alignCenter ? 54 : 66;
     const headlineFontPx = isFeatureBox
       ? fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 34 : 32, 28)
-      : fitHeadlineFontSize(overlay.headline, innerTextWidth, isVertical ? 54 : 66, 34);
+      : fitHeadlineFontSize(overlay.headline, innerTextWidth, maxHeadlinePx, 34);
     const subtextFontPx = isFeatureBox ? (isVertical ? 21 : 20) : isVertical ? 30 : 32;
     const eyebrowFontPx = isFeatureBox ? (isVertical ? 16 : 15) : isVertical ? 26 : 26;
 
@@ -751,7 +752,7 @@ export function buildCompositionDocument(
     const outroHeadlinePx = fitHeadlineFontSize(
       blueprint.outroCta.headline,
       outroMaxWidth - 72,
-      isVertical ? 64 : 84,
+      isVertical ? 96 : 84,
       40,
     );
     const outroSubPx = isVertical ? 34 : 38;
@@ -770,7 +771,7 @@ export function buildCompositionDocument(
     sceneHtmlBlocks.push(
       [
         `    <div id="scene-outro" class="scene scene-outro" data-track-index="2" data-track-kind="graphics" style="z-index:${10 + timeline.scenes.length};">`,
-        `      <div class="outro-backdrop" data-layout-ignore style="background:${groundHex};"></div>`,
+        `      <div class="outro-backdrop" data-layout-ignore style="background:radial-gradient(ellipse at center, ${surfaceHex}, ${groundHex});"></div>`,
         `      <div class="outro-safe-wrap" style="left:${outroLeft}px;top:${outroTop}px;width:${outroMaxWidth}px;">`,
         `        <div id="outro-card-anim" class="outro-card" style="background:rgba(10,12,18,${scrimOpacity});">${outroBrandHtml}`,
         `          <div class="outro-accent-rule" data-layout-ignore></div>`,
@@ -846,6 +847,10 @@ export function buildCompositionDocument(
   }
 
   // Hero overlays inside safe zones.
+  const brandBugTopPx = isVertical ? Math.round(height * (148 / 1920)) : Math.round(height * (48 / 1080));
+  const brandLogoHeightPx = isVertical ? 34 : 36;
+  // Include the logo padding and borders, then leave room for the title's entrance motion.
+  const belowLogoPx = brandBugTopPx + brandLogoHeightPx + 2 * (8 + 1) + 36;
   const { items: overlayItems, warnings: sanitizerWarnings } = resolveHeroOverlays(
     blueprint,
     timeline,
@@ -878,10 +883,17 @@ export function buildCompositionDocument(
             item.sanitizedHtml.toLowerCase().includes(normalizedHeadline))),
     );
     const varName = `overlay_${item.overlayIndex}_headline`;
-    const slotPositionCss =
-      item.alignRight && item.slotRight !== undefined
-        ? `right:${item.slotRight}px;top:${item.slotTop}px;max-width:${item.slotMaxWidth}px;`
-        : `left:${item.slotLeft ?? 0}px;top:${item.slotTop}px;max-width:${item.slotMaxWidth}px;`;
+    const sharesLogoColumn =
+      item.overlay.position === "top_left" ||
+      item.overlay.position === "top_safe" ||
+      (isVertical && item.alignCenter);
+    const slotTop = hasBrandBug && sharesLogoColumn ? Math.max(item.slotTop, belowLogoPx) : item.slotTop;
+    const horizontal = item.alignCenter
+      ? "left:0;right:0;width:max-content;margin-inline:auto;"
+      : item.alignRight && item.slotRight !== undefined
+        ? `right:${item.slotRight}px;`
+        : `left:${item.slotLeft ?? 0}px;`;
+    const slotPositionCss = `${horizontal}top:${slotTop}px;max-width:${item.slotMaxWidth}px;`;
     const allowCornerSafeZone =
       item.isFeatureBox ||
       item.overlay.position === "top_right" ||
@@ -945,7 +957,6 @@ export function buildCompositionDocument(
   });
 
   // Top-left brand bug (symmetrically balances top-right feature description boxes).
-  const brandBugTopPx = isVertical ? Math.round(height * (148 / 1920)) : Math.round(height * (48 / 1080));
   const brandBugLeftPx = isVertical ? Math.round(width * (44 / 1080)) : Math.round(width * (56 / 1920));
   let brandBugHtml = "";
   if (hasBrandBug && brandKit) {
@@ -1039,6 +1050,11 @@ export function buildCompositionDocument(
   if (hasOutro) {
     const outroStart = round3(timeline.outroStartSec);
     const enterDur = round3(Math.min(0.32, timeline.outroDurationSec * 0.25));
+    if (hasBrandBug) {
+      motionLines.push(
+        `  tl.to("#brand-bug", { opacity: 0, duration: ${enterDur}, ease: "power2.out" }, ${outroStart});`,
+      );
+    }
     const driftStart = round3(outroStart + enterDur + 0.04);
     const driftDur = round3(Math.max(0.2, totalDuration - driftStart));
     motionLines.push(
@@ -1287,7 +1303,7 @@ export function buildCompositionDocument(
     }
     .brand-bug-svg svg {
       display: block;
-      height: ${isVertical ? 34 : 36}px;
+      height: ${brandLogoHeightPx}px;
       width: auto;
     }
     .brand-bug-logo {

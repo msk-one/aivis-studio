@@ -1,6 +1,6 @@
 #!/usr/bin/env node
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import chalk from "chalk";
 import { Command } from "commander";
 import {
@@ -172,7 +172,7 @@ function addMediaFlags(cmd: Command): Command {
     )
     .option(
       "--burn-captions-16x9",
-      "Burn stylized captions into 16:9 landscape video (default: false; .srt sidecars are always generated)",
+      "Burn captions into 16:9 video (off by default). Studio exports SRT files when caption cues exist.",
     )
     .option(
       "--no-burn-captions-9x16",
@@ -232,7 +232,7 @@ export function buildCliProgram(): Command {
     .description(
       "Agentic gameplay editing & composition orchestrator — turn AIVIS Stage 1 footage into dual 9:16 & 16:9 HyperFrames projects and -14 LUFS publish-ready MP4s.",
     )
-    .version("0.1.0");
+    .version(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
 
   addHyperFramesFlags(program);
   addMediaFlags(program);
@@ -529,29 +529,30 @@ export function buildCliProgram(): Command {
   const editCmd = program
     .command("edit")
     .description(
-      "Open projects/9x16/ or projects/16x9/ in the HyperFrames Desktop App (falls back automatically to Browser Studio).",
+      "Edit the saved format in the AIVIS browser editor.",
     )
+    .option("--director-model <model>", "AIVIS director for this editor session")
     .requiredOption("--run <dir>", "Path to a composed run directory")
     .option("--format <format>", "Format to open: 9x16 | 16x9", "9x16")
-    .option(
-      "--browser",
-      "Open directly in HyperFrames Browser Studio instead of trying the Desktop App first",
-      false,
-    );
+    .option("--browser", "Open the browser editor (default)")
+    .option("--desktop", "Open a separate copy in HyperFrames Desktop");
   addHyperFramesFlags(editCmd);
   editCmd.action(
     async (
       opts: SharedRuntimeFlags & {
         run: string;
         format: string;
+        directorModel?: string;
         browser?: boolean;
+        desktop?: boolean;
       },
     ) => {
       const runtime = resolveRuntimeFlags(program, opts);
       const result = await runEdit({
         runDir: opts.run,
+        directorModel: parseDirectorOption(opts.directorModel),
         format: parseFormatOption(opts.format),
-        preferBrowser: opts.browser === true,
+        preferBrowser: !opts.desktop || opts.browser === true,
         onProgress: logProgress,
         ...runtime,
       });
@@ -648,14 +649,16 @@ export function buildCliProgram(): Command {
     .description(
       "Launch HyperFrames Browser Studio live preview on projects/9x16/ or projects/16x9/.",
     )
+    .option("--director-model <model>", "AIVIS director for this editor session")
     .requiredOption("--run <dir>", "Path to a composed run directory")
     .option("--format <format>", "Format to preview: 9x16 | 16x9", "9x16");
   addHyperFramesFlags(previewCmd);
   previewCmd.action(
-    async (opts: SharedRuntimeFlags & { run: string; format: string }) => {
+    async (opts: SharedRuntimeFlags & { run: string; format: string; directorModel?: string }) => {
       const runtime = resolveRuntimeFlags(program, opts);
       await runPreview({
         runDir: opts.run,
+        directorModel: parseDirectorOption(opts.directorModel),
         format: parseFormatOption(opts.format),
         onProgress: logProgress,
         ...runtime,
@@ -897,9 +900,12 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
   }
 }
 
-const isDirectExecution =
+// Earlier Node 22 releases lack import.meta.main. npm invokes the CLI through a symlink.
+const isDirectExecution = import.meta.main ?? (
   process.argv[1] !== undefined &&
-  pathToFileURL(process.argv[1]).href === import.meta.url;
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === import.meta.filename
+);
 
 if (isDirectExecution) {
   void runCli(process.argv);

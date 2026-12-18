@@ -424,6 +424,7 @@ export interface PublishCopy {
 }
 
 export interface StudioDirector {
+  suggestEdit?(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown>;
   readonly modelId: DirectorModelId;
   planEdit(input: DirectorPlanInput): Promise<EditBlueprint>;
   diagnoseAndPatch(input: {

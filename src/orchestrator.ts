@@ -1,3 +1,4 @@
+import { openDesktop } from "./editor/desktop.js";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -210,6 +211,7 @@ export interface CritiqueOptions extends StudioRuntimeOverrides {
 }
 
 export interface PreviewOptions extends StudioRuntimeOverrides {
+  directorModel?: DirectorModelId;
   runDir: string;
   format: AspectFormat;
   config?: StudioConfig;
@@ -219,6 +221,7 @@ export interface PreviewOptions extends StudioRuntimeOverrides {
 }
 
 export interface EditOptions extends StudioRuntimeOverrides {
+  directorModel?: DirectorModelId;
   runDir: string;
   format?: AspectFormat;
   preferBrowser?: boolean;
@@ -348,6 +351,7 @@ function resolveEffectiveConfig(
 
 function runtimeOverridesFrom(
   opts: StudioRuntimeOverrides,
+  state?: PersistedRunState,
 ): Partial<StudioConfig> {
   return {
     directorAuthMode: opts.directorAuthMode,
@@ -356,10 +360,10 @@ function runtimeOverridesFrom(
     ttsProvider: opts.ttsProvider,
     bgmFilePath: opts.bgmFilePath,
     generativeGraphics: opts.generativeGraphics,
-    brandStylePath: opts.brandStylePath,
-    viralPlaybookPath: opts.viralPlaybookPath,
-    burnCaptions9x16: opts.burnCaptions9x16,
-    burnCaptions16x9: opts.burnCaptions16x9,
+    brandStylePath: opts.brandStylePath ?? state?.brandStylePath,
+    viralPlaybookPath: opts.viralPlaybookPath ?? state?.viralPlaybookPath,
+    burnCaptions9x16: opts.burnCaptions9x16 ?? state?.burnCaptions9x16,
+    burnCaptions16x9: opts.burnCaptions16x9 ?? state?.burnCaptions16x9,
   };
 }
 
@@ -919,11 +923,7 @@ export async function runCompose(
   const config = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   let brandKit: BrandStyleKit | undefined;
@@ -1013,11 +1013,7 @@ export async function runCritique(
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
     maxRepairIterations: options.maxRepairIterations,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   let brandKit: BrandStyleKit | undefined;
@@ -1110,7 +1106,7 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
     );
   }
 
-  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
+  const config = resolveEffectiveConfig(options.config, {directorModel: options.directorModel, ...runtimeOverridesFrom(options)});
   const args = [projectDir];
   assertHyperFramesCommandAllowed("preview", args, config.hyperframesMode);
 
@@ -1132,7 +1128,7 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(command, spawnArgs, {
-      env: buildHyperFramesChildEnv(config),
+      env: { ...buildHyperFramesChildEnv(config), AIVIS_STUDIO_MODEL: config.directorModel, AIVIS_AUTH_MODE: config.directorAuthMode },
       stdio: "inherit",
       shell: false,
     });
@@ -1149,10 +1145,6 @@ export async function runPreview(options: PreviewOptions): Promise<void> {
   });
 }
 
-/**
- * Opens `projects/<format>/` in the HyperFrames Desktop App, falling back automatically
- * to Browser Studio (`hyperframes preview`) if the desktop app is not installed or `--browser` is set.
- */
 export async function runEdit(options: EditOptions): Promise<OpenEditorResult> {
   const format: AspectFormat = options.format ?? "9x16";
   const runDir = path.resolve(options.runDir);
@@ -1163,31 +1155,15 @@ export async function runEdit(options: EditOptions): Promise<OpenEditorResult> {
     );
   }
 
-  const config = resolveEffectiveConfig(options.config, runtimeOverridesFrom(options));
+  const config = resolveEffectiveConfig(options.config, {directorModel: options.directorModel, ...runtimeOverridesFrom(options)});
   const hfRunner = options.runner ?? options.ossRunner ?? createHyperFramesRunner(config);
 
-  options.onProgress?.(
-    options.preferBrowser
-      ? `Opening ${format} project in HyperFrames Browser Studio (${projectDir})...`
-      : `Opening ${format} project in HyperFrames Desktop App (falls back to Browser Studio)...`,
-  );
-
-  if (hfRunner.openInEditor) {
-    return hfRunner.openInEditor(projectDir, {
-      preferBrowser: options.preferBrowser,
-    });
+  if (options.preferBrowser === false) {
+    options.onProgress?.(`Opening a separate ${format} copy in HyperFrames Desktop...`);
+    return openDesktop(projectDir, hfRunner);
   }
-
-  if (!options.preferBrowser) {
-    const openRes = await hfRunner.runRaw("open", [projectDir, "--json"], {
-      timeoutMs: 30_000,
-    });
-    const parsed = extractJsonPayload<{ opened?: boolean }>(openRes.stdout);
-    if (openRes.exitCode === 0 && parsed?.opened === true) {
-      return { openedWith: "desktop-app", projectDir };
-    }
-  }
-
+  options.onProgress?.(`Opening the AIVIS browser editor for ${format}...`);
+  if (hfRunner.openInEditor) return hfRunner.openInEditor(projectDir, { preferBrowser: true });
   await hfRunner.runRaw("preview", [projectDir]);
   return { openedWith: "browser-studio", projectDir };
 }
@@ -1386,11 +1362,7 @@ export async function runRender(
   const effectiveConfig = resolveEffectiveConfig(options.config, {
     directorModel: options.directorModel ?? (!options.config ? state.directorModel : undefined),
     defaultFps: !options.config ? state.fps : undefined,
-    brandStylePath: state.brandStylePath,
-    viralPlaybookPath: state.viralPlaybookPath,
-    burnCaptions9x16: state.burnCaptions9x16,
-    burnCaptions16x9: state.burnCaptions16x9,
-    ...runtimeOverridesFrom(options),
+    ...runtimeOverridesFrom(options, state),
   });
 
   const renderTarget: RenderTarget = options.renderTarget ?? "local";

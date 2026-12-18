@@ -764,6 +764,10 @@ export class CodexSubscriptionDirector implements StudioDirector {
     return validateBlueprintPatch(parsed, input.blueprint);
   }
 
+  public async suggestEdit(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+    return this.runCodexStructured({systemPrompt: system, userPrompt: prompt, schema});
+  }
+
   public async generatePublishCopy(input: GeneratePublishCopyInput): Promise<PublishCopy> {
     const parsed = await this.runCodexStructured({
       systemPrompt: buildDirectorSystemPrompt(this.modelId),
@@ -896,6 +900,9 @@ export class ClaudeSubscriptionDirector implements StudioDirector {
       });
 
       if (res.exitCode !== 0) {
+        if (/hit your [^"]{0,40}limit|rate.limit.exceeded/i.test(res.stdout)) {
+          throw new Error("Claude subscription limit reached.");
+        }
         const detail = scrubIdentityPii(`${res.stderr}\n${res.stdout}`.trim()).slice(0, 800);
         throw new Error(`claude -p failed (exit ${res.exitCode}): ${detail}`);
       }
@@ -958,6 +965,10 @@ export class ClaudeSubscriptionDirector implements StudioDirector {
       imagePaths: input.snapshotImagePaths.slice(0, 5),
     });
     return validateBlueprintPatch(parsed, input.blueprint);
+  }
+
+  public async suggestEdit(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+    return this.runClaudeStructured({systemPrompt: system, userPrompt: prompt, jsonSchema: schema, effort: "medium"});
   }
 
   public async generatePublishCopy(input: GeneratePublishCopyInput): Promise<PublishCopy> {
