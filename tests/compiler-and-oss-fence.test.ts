@@ -495,6 +495,7 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
       // Required HyperFrames runtime hooks
       expect(html).toContain('data-composition-id="main"');
       expect(html).toContain('window.__timelines["main"] = tl;');
+      expect(html).toContain('gsap.getProperty(el, "scale")');
       expect(html).toContain("HyperShader.init(");
       expect(html).not.toContain("crossorigin");
       expect(html).toContain("</video>");

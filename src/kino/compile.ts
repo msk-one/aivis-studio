@@ -1,4 +1,5 @@
 import { camel, stylesheet } from "./styles.js";
+import { savedScaleInit } from "../compiler/gsap-scale.js";
 import { z } from "zod";
 import { HYPERFRAMES_SHADERS } from "../types/core.js";
 import {
@@ -134,7 +135,9 @@ export function compileKino(html: string, captionEdits: unknown = []) {
       unsupported("inline script", "Use a compiled GSAP timeline.");
     if (
       el.tagName === "script" &&
-      /(?:gsap\.(?!timeline\()|\.animate\(|requestAnimationFrame\()/.test(content(el))
+      /(?:gsap\.(?!timeline\()|\.animate\(|requestAnimationFrame\()/.test(
+        content(el).replace(savedScaleInit, ""),
+      )
     )
       unsupported("inline animation", "Use the supported timeline calls.");
     if (attr(el, "data-composition-src")) unsupported(key(el) ?? el.tagName, "Nested composition.");

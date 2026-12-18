@@ -16,6 +16,7 @@ import {
   type SolvedTimelineResult,
 } from "../remotion-bridge/index.js";
 import { sanitizeHeroOverlay } from "./overlay-sanitizer.js";
+import { savedScaleInit } from "./gsap-scale.js";
 import {
   buildHyperShaderInitScript,
   resolveShaderTransitionConfig,
@@ -1037,6 +1038,7 @@ export function buildCompositionDocument(
   const motionLines: string[] = [
     `  const TOTAL_DURATION = ${totalDuration};`,
     `  const tl = gsap.timeline({ paused: true });`,
+    savedScaleInit,
     `  tl.to({ p: 0 }, { p: 1, duration: TOTAL_DURATION, ease: "none" }, 0);`,
     `  tl.fromTo("#timeline-progress-fill", { scaleX: 0 }, { scaleX: 1, duration: TOTAL_DURATION, ease: "none" }, 0);`,
   ];
