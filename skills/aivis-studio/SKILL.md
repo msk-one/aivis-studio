@@ -49,7 +49,17 @@ aivis-studio research --topic "Arcade racing" --min-views 250000 --output ./rese
 
 Use `produce` for finished videos. To review the cut or trim clips first, run `plan` and `compose`, then open the requested timeline in the browser.
 
-Start with a Stage 1 manifest and its clips. For raw footage, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. With `--input`, both `plan` and `produce` run Stage 1 automatically. Install `uv` first. Studio uses `uv run` when it can't find the Stage 1 virtual environment. To prepare it ahead of time, use `aivis-studio setup --bootstrap-stage1`. Indexing sends footage to Gemini and needs `GEMINI_API_KEY` or `GOOGLE_API_KEY` even if the director uses a subscription. Use a fresh output folder for each run.
+Start with a verified Stage 1 manifest and its clips. For raw footage, install `uv` and use `aivis-studio setup --bootstrap-stage1` to prepare Python. Stage 1 sends media to Google. It uses `GEMINI_API_KEY` or `GOOGLE_API_KEY` by default. For the signed-in Antigravity CLI, set `AIVIS_GEMINI_BACKEND=antigravity` and check `agy models`. Keep that setting if the subscription fails and report the error. The director login is separate.
+
+When the user wants to review footage or a scenario before editing, run Stage 1 first. Use a fresh output folder. For Drive, pass the folder URL as `--input`. On macOS, AIVIS can read the folder from `AIVIS_SYNCED_DRIVE_FOLDER` when its Drive ID matches the URL.
+
+```bash
+aivis-studio review --input ./footage --scenario "Show the building controls and the result." --deep-scan --output ./runs/review
+```
+
+Compare the source list with the recordings in every subfolder. Read the timeline for each recording in `indexes/`. Check `watch_audit.json` for complete coverage and passing frame checks. If any recording is missing or fails, report it and retry before recommending moments. A contact sheet alone cannot establish what happens between frames. Use `ranked.json` to report source times, scores and what viewers can see. Wait for the user's go-ahead before cutting if they asked for review first.
+
+For an approved cut, replace `--manifest ./stage1/manifest.json` with `--input ./footage` to run Stage 1 from `plan` or `produce`.
 
 ### Produce both videos in one command
 

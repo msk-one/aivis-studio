@@ -491,16 +491,16 @@ function extractHexTokensFromMarkdownProse(
   }
 }
 
+const BRAND_FONT_FORMATS: Readonly<Record<string, BrandFontAsset["format"]>> = {
+  ".woff": "woff",
+  ".woff2": "woff2",
+  ".ttf": "truetype",
+  ".otf": "opentype",
+};
+
 function inferFontAsset(filePath: string): BrandFontAsset | null {
   const ext = path.extname(filePath).toLowerCase();
-  const format: BrandFontAsset["format"] | null =
-    ext === ".woff2"
-      ? "woff2"
-      : ext === ".ttf"
-        ? "truetype"
-        : ext === ".otf"
-          ? "opentype"
-          : null;
+  const format = BRAND_FONT_FORMATS[ext];
   if (!format) return null;
 
   const stem = path.basename(filePath, ext);
@@ -525,7 +525,7 @@ function inferFontAsset(filePath: string): BrandFontAsset | null {
     weight = "200";
   } else if (/light/.test(lower)) {
     weight = "300";
-  } else if (/thin/.test(lower)) {
+  } else if (/(?:^|[-_ ])thin(?:$|[-_ ])/.test(lower)) {
     weight = "100";
   }
 

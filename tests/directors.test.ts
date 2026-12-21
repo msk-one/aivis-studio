@@ -1743,6 +1743,26 @@ describe("BYO-Subscription Directors (codex & claude CLIs)", () => {
     expect(copy.hashtags).toEqual(["#gaming", "#sandbox"]);
   });
 
+  it("pins Fable and high effort for subscription edit requests without API credentials", async () => {
+    vi.stubEnv("AIVIS_CLAUDE_EFFORT", "high");
+    vi.stubEnv("CLAUDE_MODEL", "claude-fable-5-2");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "test-token");
+    try {
+      const director = new ClaudeSubscriptionDirector({
+        runner: async ({ args, env }) => {
+          expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+          expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+          expect(args[args.indexOf("--model") + 1]).toBe("claude-fable-5-2");
+          expect(args[args.indexOf("--effort") + 1]).toBe("high");
+          return { exitCode: 0, stdout: '{"structured_output":{"ready":true}}', stderr: "" };
+        },
+      });
+      expect(await director.suggestEdit("Check", "Ready?", {})).toEqual({ ready: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("ClaudeSubscriptionDirector runs claude -p --safe-mode (never --bare) with stripped ANTHROPIC_API_KEY", async () => {
     const { input, snapshotPath } = createFixturePlanInput();
     const calls: SubscriptionSubprocessRequest[] = [];

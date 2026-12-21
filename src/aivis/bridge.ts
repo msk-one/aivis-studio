@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
-import { Stage1ManifestSchema } from "../schemas/manifest.js";
+import { isDeepStrictEqual, promisify } from "node:util";
+import {
+  ReviewAuditSchema, ReviewIndexSchema, ReviewRankingSchema, Stage1ManifestSchema,
+} from "../schemas/manifest.js";
 import { ensureWithinDirectory, redactSecrets, stripHeygenEnv } from "../security.js";
 import type { ResolvedStage1Bundle, StudioConfig } from "../types/core.js";
 
@@ -135,23 +137,72 @@ export async function resolveStage1Bundle(
     );
   }
 
+  const stage1OutDir = ensureWithinDirectory(path.resolve(input.workDir), "stage1_bundle");
+  await invokeStage1({ ...input, inputSource: input.inputSource }, "run", stage1OutDir);
+  return loadValidatedManifestBundle(locateGeneratedManifest(stage1OutDir));
+}
+
+interface Stage1Invocation extends ResolveStage1BundleInput {
+  inputSource: string;
+  maxClips?: number;
+  deepScan?: boolean;
+  onProgress?: (text: string) => void;
+}
+
+export async function reviewStage1(input: Stage1Invocation): Promise<string> {
+  const outDir = path.resolve(input.workDir);
+  await invokeStage1(input, "review", outDir);
+  return validateStage1Review(outDir, input.config.stage1Backend ?? "api");
+}
+
+export function validateStage1Review(outDir: string, backend: "api" | "antigravity"): string {
+  const read = (file: string): unknown => JSON.parse(fs.readFileSync(path.join(outDir, file), "utf8"));
+  const audit = ReviewAuditSchema.parse(read("watch_audit.json"));
+  const ranking = ReviewRankingSchema.parse(read("ranked.json"));
+  if (ranking.run_id !== audit.run_id || ranking.backend !== backend) {
+    throw new Error("Stage 1 rankings do not match the watch audit or selected backend.");
+  }
+  const durations = new Map<string, number>();
+  for (const [i, cert] of audit.certificates.entries()) {
+    const file = `indexes/${String(i).padStart(3, "0")}.json`;
+    const index = ReviewIndexSchema.parse(read(file));
+    if (!isDeepStrictEqual(cert, index.certificate)) {
+      throw new Error(`The Stage 1 watch audit does not match ${file}.`);
+    }
+    durations.set(cert.file_id, cert.duration_sec);
+  }
+  for (const [i, moment] of ranking.moments.entries()) {
+    const duration = durations.get(moment.source_file_id);
+    const { action_start_sec: start, peak_sec: peak, action_end_sec: end } = moment.analysis;
+    if (moment.rank !== i + 1 || duration === undefined || start >= end ||
+        start > peak || peak > end || end > duration + 0.001) {
+      throw new Error(`Stage 1 moment ${i + 1} has an invalid rank, source or time range.`);
+    }
+  }
+  return path.join(outDir, "ranked.json");
+}
+
+async function invokeStage1(input: Stage1Invocation, operation: "run" | "review", stage1OutDir: string) {
   const safeInputSource = validateInputSource(input.inputSource);
   const isLocalDir =
     fs.existsSync(safeInputSource) && fs.statSync(safeInputSource).isDirectory();
 
-  const resolvedWorkDir = path.resolve(input.workDir);
-  const stage1OutDir = ensureWithinDirectory(resolvedWorkDir, "stage1_bundle");
+  if (operation === "review" && fs.existsSync(stage1OutDir) && fs.readdirSync(stage1OutDir).length) {
+    throw new Error("Choose an empty review directory to avoid mixing runs.");
+  }
   fs.mkdirSync(stage1OutDir, { recursive: true });
 
   const { command, prefixArgs } = resolveAivisRunner(input.config.aivisSubmoduleDir);
   const args: string[] = [
     ...prefixArgs,
-    "run",
+    operation,
     isLocalDir ? "--local-dir" : "--drive-folder",
     isLocalDir ? path.resolve(safeInputSource) : safeInputSource,
     "--out",
     stage1OutDir,
   ];
+  if (input.deepScan) args.push("--deep-scan");
+  if (input.maxClips !== undefined) args.push("--max-clips", String(input.maxClips));
 
   if (input.scenarioPrompt && input.scenarioPrompt.trim()) {
     const trimmedPrompt = input.scenarioPrompt.trim();
@@ -162,7 +213,13 @@ export async function resolveStage1Bundle(
   }
 
   const env = stripHeygenEnv(process.env);
-  if (input.config.geminiApiKey) {
+  env.AIVIS_GEMINI_BACKEND = input.config.stage1Backend ?? "api";
+  env.AIVIS_AGY_BIN = input.config.agyBin ?? "agy";
+  env.PYTHONUNBUFFERED = "1";
+  if (env.AIVIS_GEMINI_BACKEND === "antigravity") {
+    delete env.GEMINI_API_KEY;
+    delete env.GOOGLE_API_KEY;
+  } else if (input.config.geminiApiKey) {
     env.GEMINI_API_KEY = input.config.geminiApiKey;
   }
 
@@ -173,13 +230,19 @@ export async function resolveStage1Bundle(
   ].filter((v): v is string => Boolean(v));
 
   try {
-    await execFileAsync(command, args, {
+    const execution = execFileAsync(command, args, {
       cwd: input.config.aivisSubmoduleDir,
       env,
-      timeout: input.timeoutMs ?? STAGE1_DEFAULT_TIMEOUT_MS,
+      timeout: input.timeoutMs ?? (input.config.stage1Backend === "antigravity" ? 0 : STAGE1_DEFAULT_TIMEOUT_MS),
       maxBuffer: 20 * 1024 * 1024,
       windowsHide: true,
     });
+    if (input.onProgress) {
+      execution.child.stdout?.on("data", (chunk: Buffer) => {
+        input.onProgress?.(redactSecrets(String(chunk), extraSecrets));
+      });
+    }
+    await execution;
   } catch (err) {
     const errObj = err as { message?: string; stdout?: string; stderr?: string };
     const detail = redactSecrets(
@@ -188,7 +251,4 @@ export async function resolveStage1Bundle(
     );
     throw new Error(`Stage 1 AIVIS run failed:\n${detail}`);
   }
-
-  const manifestPath = locateGeneratedManifest(stage1OutDir);
-  return loadValidatedManifestBundle(manifestPath);
 }

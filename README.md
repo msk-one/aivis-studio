@@ -86,13 +86,24 @@ A Stage 1 manifest is the `manifest.json` file that lists the indexed clips. Try
 
 > Use AIVIS Studio to make a 30-second cut from `./stage1/manifest.json`. Show the closest finish first. Keep the original sound and open the vertical cut so I can check the scoreboard before you render.
 
+### Review the footage before cutting
+
+Install [uv](https://docs.astral.sh/uv/) for Stage 1. By default, AIVIS sends footage to Gemini with `GEMINI_API_KEY` or `GOOGLE_API_KEY`. To use a subscription, sign in to [Antigravity CLI](https://antigravity.google/docs/cli/acp/), check access with `agy models` and set `AIVIS_GEMINI_BACKEND=antigravity`. The CLI sends video, audio and sample frames to Google. Stage 1 stops if the subscription fails. It never switches to a key.
+
+```bash
+aivis-studio review --input ./footage --output ./runs/review --deep-scan \
+  --scenario "Show how the player selects a wall, rotates it and places it."
+```
+
+In `indexes/`, each recording has a timeline that covers quiet stretches and tool menus too. Check `watch_audit.json` for gaps and frame checks. AIVIS writes `ranked.json` only after every recording passes. It lists proposed start, peak and end times in source seconds, with scores for the hook, relevance, viral potential, picture and sound. Review leaves the recordings intact and exports no clips.
+
 ### Make your first cut
 
-If you have a Stage 1 `manifest.json`, keep its clips with it. You can skip indexing and the Python setup.
+If you have a Stage 1 `manifest.json`, keep its clips with it. You can skip indexing and the Python setup. Studio checks that the manifest includes verification for every source. If an older manifest lacks that evidence, reindex the recordings.
 
-For a folder of recordings, replace `--manifest ./stage1/manifest.json` with `--input ./footage`. Both `plan` and `produce` run Stage 1 when you use `--input`. Install [uv](https://docs.astral.sh/uv/) for the Python environment and set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Indexing sends footage to Gemini and needs a Google key even when your director uses a subscription.
+For raw recordings, [set up Stage 1](#review-the-footage-before-cutting) and replace `--manifest ./stage1/manifest.json` with `--input ./footage`. Both `plan` and `produce` run Stage 1 when you use `--input`.
 
-For a Google Drive folder, use the [Stage 1 Drive integration](https://github.com/msk-one/aivis#prerequisites). Run `gdrive auth login` with an account that can read the folder. Pass the folder URL or ID to `--input`.
+For Google Drive, pass the folder URL or ID to `--input`. On macOS, you can set `AIVIS_SYNCED_DRIVE_FOLDER` to the local path of that folder in Drive for desktop. AIVIS checks the Drive ID before reading the synced files. For other folders, sign in with `gdrive auth login` using an account that can read them.
 
 Choose a fresh output folder for each cut. To review before rendering, [skip ahead to the manual steps](#edit-a-saved-cut). For both finished videos, use `produce`. This Bash example uses the director you chose during setup. In PowerShell, put the command on one line and remove the trailing backslashes.
 
@@ -223,6 +234,8 @@ The director plans the cut, suggests repairs and drafts publishing copy. Choose 
 
 The default `--auth-mode auto` uses a matching API key first, then tries the signed-in Codex or Claude CLI for Astra or Fable. To use your login even when a key is set, pass `--auth-mode subscription`. Use `--auth-mode api-key` to require a key. You can also set `AIVIS_AUTH_MODE`.
 
+For Fable 5.2 High, set `AIVIS_STUDIO_MODEL=fable-5.2`, `AIVIS_AUTH_MODE=subscription`, `CLAUDE_MODEL=claude-fable-5-2` and `AIVIS_CLAUDE_EFFORT=high`. Stage 1 has its own Gemini login.
+
 ### Sound and narration
 
 To keep the original game audio without narration, pass `--tts-provider none`. Add a local music track with `--bgm-file <path>`. Studio lowers the music and game audio during narration.
@@ -278,6 +291,7 @@ For all options, run `aivis-studio <command> --help`.
 | Command | Purpose | Common options |
 | --- | --- | --- |
 | `aivis-studio setup` or `init` | Set up logins, providers and the Stage 1 environment | `--global`, `--local`, `--non-interactive`, `--director-model <id>`, `--auth-mode <mode>`, `--bootstrap-stage1` |
+| `aivis-studio review` | Verify each recording and rank moments without exporting clips | `--input`, `--scenario`, `--output`, `--deep-scan`, `--max-clips` |
 | `aivis-studio doctor` | Check local tools, media assets and the selected providers | `--json`, `--director-model <id>`, `--auth-mode <auto\|subscription\|api-key>`, `--hf-mode <local\|heygen>`, `--tts-provider <id>` |
 | `aivis-studio produce` | Plan, compose, check and render both videos | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>`, `--max-repairs <n>`, `--render-target <local\|cloud>` |
 | `aivis-studio plan` | Choose shots and write the brief, storyboard, script and edit decisions | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>` |

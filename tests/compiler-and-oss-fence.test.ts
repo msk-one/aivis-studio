@@ -941,6 +941,18 @@ describe("compiler: compileDualHyperFramesProjects & live HyperFrames OSS lint",
 });
 
 describe("brand style kit, subtitle sidecars, top-right feature boxes & VFX protection", () => {
+  it("distinguishes WOFF from WOFF2 in a mixed brand kit", async () => {
+    const dir = createTempDir("aivis-brand-fonts-");
+    writeFileSync(join(dir, "Kingthings-Petrock-Regular.woff"), "wOFF");
+    writeFileSync(join(dir, "Kingthings-Petrock-Thin.woff2"), "wOF2");
+    const { fonts } = await loadBrandStyleKit(dir);
+    expect(fonts).toHaveLength(2);
+    expect(fonts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ family: "Kingthings Petrock", weight: "400", format: "woff" }),
+      expect.objectContaining({ family: "Kingthings Petrock", weight: "100", format: "woff2" }),
+    ]));
+  });
+
   it("loadBrandStyleKit loads starter kits (studio-dark & esports-kinetic), strips unsafe SVG/CSS, and blocks symlink escapes", async () => {
     const studioDarkDir = join(REPO_ROOT, "examples", "brands", "studio-dark");
     const kit = await loadBrandStyleKit(studioDarkDir);

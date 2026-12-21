@@ -282,7 +282,7 @@ export interface BrandFontAsset {
   weight: string;
   style: "normal" | "italic";
   sourcePath: string;
-  format: "woff2" | "truetype" | "opentype";
+  format: "woff" | "woff2" | "truetype" | "opentype";
 }
 
 export interface BrandStyleKit {
@@ -718,6 +718,8 @@ export interface PublishArtifacts {
 export interface StudioConfig {
   repoRoot: string;
   aivisSubmoduleDir: string;
+  stage1Backend?: "api" | "antigravity";
+  agyBin?: string;
   hyperframesSubmoduleDir: string;
   hyperframesCliBin: string;
   vendorAssetsDir: string;

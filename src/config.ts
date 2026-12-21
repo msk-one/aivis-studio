@@ -150,6 +150,10 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
   const aivisSubmoduleDir = path.resolve(
     overrides.aivisSubmoduleDir ?? path.join(repoRoot, "submodules", "aivis"),
   );
+  const stage1Backend = overrides.stage1Backend ?? process.env.AIVIS_GEMINI_BACKEND?.trim() ?? "api";
+  if (stage1Backend !== "api" && stage1Backend !== "antigravity") {
+    throw new Error("AIVIS_GEMINI_BACKEND must be api or antigravity.");
+  }
   const hyperframesSubmoduleDir = path.resolve(
     overrides.hyperframesSubmoduleDir ?? path.join(repoRoot, "submodules", "hyperframes"),
   );
@@ -259,6 +263,8 @@ export function loadStudioConfig(overrides: Partial<StudioConfig> = {}): StudioC
   return {
     repoRoot,
     aivisSubmoduleDir,
+    stage1Backend,
+    agyBin: overrides.agyBin ?? (process.env.AIVIS_AGY_BIN?.trim() || "agy"),
     hyperframesSubmoduleDir,
     hyperframesCliBin,
     vendorAssetsDir,
@@ -329,6 +335,7 @@ export function validateApiKeyForDirector(config: StudioConfig): void {
 export interface SafeStudioConfigSummary {
   repoRoot: string;
   aivisSubmoduleDir: string;
+  stage1Backend: NonNullable<StudioConfig["stage1Backend"]>;
   hyperframesSubmoduleDir: string;
   hyperframesCliBin: string;
   vendorAssetsDir: string;
@@ -354,6 +361,7 @@ export function safeConfigSummary(config: StudioConfig): SafeStudioConfigSummary
   return {
     repoRoot: config.repoRoot,
     aivisSubmoduleDir: config.aivisSubmoduleDir,
+    stage1Backend: config.stage1Backend ?? "api",
     hyperframesSubmoduleDir: config.hyperframesSubmoduleDir,
     hyperframesCliBin: config.hyperframesCliBin,
     vendorAssetsDir: config.vendorAssetsDir,
