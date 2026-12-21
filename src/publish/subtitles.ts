@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CaptionPage, WordTimestamp } from "../types/core.js";
 
@@ -27,6 +27,8 @@ export interface WriteSubtitleSidecarsInput {
   words: WordTimestamp[];
   captionPages9x16?: CaptionPage[];
   captionPages16x9?: CaptionPage[];
+  edited9x16?: SubtitleCue[];
+  edited16x9?: SubtitleCue[];
   maxDurationSec?: number;
 }
 
@@ -227,38 +229,41 @@ export async function writeSubtitleSidecars(
   const cues16x9Pages = buildSubtitleCuesFromCaptionPages(captionPages16x9, maxDurationSec);
   const cues9x16Pages = buildSubtitleCuesFromCaptionPages(captionPages9x16, maxDurationSec);
 
-  const primaryCues =
+  const original =
     cuesFromWords.length > 0
       ? cuesFromWords
       : cues16x9Pages.length > 0
         ? cues16x9Pages
         : cues9x16Pages;
 
-  if (primaryCues.length === 0) {
-    return {};
-  }
-
-  const cues16x9 = cues16x9Pages.length > 0 ? cues16x9Pages : primaryCues;
-  const cues9x16 = cues9x16Pages.length > 0 ? cues9x16Pages : primaryCues;
+  const cues16x9 = input.edited16x9 ?? (cues16x9Pages.length ? cues16x9Pages : original);
+  const cues9x16 = input.edited9x16 ?? (cues9x16Pages.length ? cues9x16Pages : original);
+  const primaryCues = input.edited16x9 ?? (original.length ? original : cues9x16);
 
   await mkdir(publishDir, { recursive: true });
 
-  const subtitlesSrtPath = path.join(publishDir, "subtitles.srt");
-  const subtitles16x9SrtPath = path.join(publishDir, "subtitles_16x9.srt");
-  const subtitles9x16SrtPath = path.join(publishDir, "subtitles_9x16.srt");
-  const subtitlesVttPath = path.join(publishDir, "subtitles.vtt");
-
+  // Only prune an empty track when the user explicitly removed its cues or
+  // the previous publish recorded the file. Other files may be hand-authored.
+  const previous: unknown[] = await readFile(path.join(publishDir, "publish_metadata.json"), "utf8")
+    .then(text => Object.values(JSON.parse(text).files ?? {}))
+    .catch(() => []);
+  const paths: SubtitleSidecarPaths = {};
+  async function save(key: keyof SubtitleSidecarPaths, name: string, value: string, edited?: SubtitleCue[]) {
+    const file = path.join(publishDir, name);
+    if (value) {
+      await writeFile(file, value, "utf8");
+      paths[key] = file;
+    } else if (edited?.length === 0 || previous.includes(name)) {
+      await unlink(file).catch((err) => {
+        if (err.code !== "ENOENT") throw err;
+      });
+    }
+  }
   await Promise.all([
-    writeFile(subtitlesSrtPath, formatSrtSubtitles(primaryCues), "utf8"),
-    writeFile(subtitles16x9SrtPath, formatSrtSubtitles(cues16x9), "utf8"),
-    writeFile(subtitles9x16SrtPath, formatSrtSubtitles(cues9x16), "utf8"),
-    writeFile(subtitlesVttPath, formatVttSubtitles(primaryCues), "utf8"),
+    save("subtitlesSrtPath", "subtitles.srt", formatSrtSubtitles(primaryCues), input.edited16x9),
+    save("subtitles16x9SrtPath", "subtitles_16x9.srt", formatSrtSubtitles(cues16x9), input.edited16x9),
+    save("subtitles9x16SrtPath", "subtitles_9x16.srt", formatSrtSubtitles(cues9x16), input.edited9x16),
+    save("subtitlesVttPath", "subtitles.vtt", formatVttSubtitles(primaryCues), input.edited16x9),
   ]);
-
-  return {
-    subtitlesSrtPath,
-    subtitles16x9SrtPath,
-    subtitles9x16SrtPath,
-    subtitlesVttPath,
-  };
+  return paths;
 }

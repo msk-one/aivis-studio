@@ -139,7 +139,8 @@ const routes = new Map([
         `app.post("/api/aivis", async c => {
         if (!identityAllowed(c.req.header("host"))) return c.json({error:"Local editor only."}, 403);
         const editor = await import(new URL("../../../../../dist/editor/server.js", import.meta.url).href);
-        return editor.handleEditor(c.req.raw, projectDir, projectId);
+        return editor.handleEditor(c.req.raw, projectDir, projectId, undefined,
+          html => lintHtmlOutOfProcess(html, { filePath: "index.html", host: "studio" }));
       });`,
       ],
       // AIVIS overlay layers are click-through in the render. Only enable hit

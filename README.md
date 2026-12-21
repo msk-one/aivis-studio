@@ -53,7 +53,7 @@ irm https://github.com/msk-one/aivis-studio/releases/latest/download/install.ps1
 curl -fsSL https://github.com/msk-one/aivis-studio/releases/latest/download/install.sh | bash
 ```
 
-Open a new terminal and run `aivis-studio doctor`. If `aivis-studio kino --help` returns an unknown command or the browser toolbar lacks **Ask AIVIS**, [build from source](#build-from-source) to use those features.
+Open a new terminal and run `aivis-studio doctor`.
 
 To change your [director or voice settings](#directors-voiceover--modes), run `aivis-studio setup` again. Your settings live in `~/.config/aivis-studio/.env` on macOS and Linux or `%APPDATA%\aivis-studio\.env` on Windows.
 
@@ -72,7 +72,7 @@ node dist/cli.js setup --local
 node dist/cli.js doctor
 ```
 
-`setup --local` writes settings to `.env` in the current folder. To use this build, run the examples from the repository root and replace `aivis-studio` with `node dist/cli.js`. For example, run `node dist/cli.js kino --help` to check that your build includes the Kino commands.
+`setup --local` writes settings to `.env` in the current folder. To use this build, run the examples from the repository root and replace `aivis-studio` with `node dist/cli.js`.
 
 ### Use a coding agent
 
@@ -132,14 +132,20 @@ aivis-studio compose --run ./runs/race --tts-provider none
 Open the vertical timeline. Both workflows use the same run folder from here on.
 
 ```bash
-aivis-studio edit --run ./runs/race --format 9x16
+aivis-studio edit --run ./runs/race --format 9x16 --tts-provider none
 ```
 
-Play back the edit in your web browser. If a title disappears too quickly, select it and ask “Hold this title for another half second and lower the pop sound by 20%.”
+Open **Ask AIVIS** in the browser or select a layer and choose **Comment with AIVIS**. Move the playhead to the shot you mean by “here.” Choose a mode at the top of the panel, type your request and press **Apply**. Studio saves the changes immediately in the open format. One **Undo** reverses the timeline changes. Use `--format 16x9` to edit the landscape version separately.
 
-Use **Ask AIVIS** for a request about the cut, or select an element and choose **Comment with AIVIS**. **Apply** saves the whole request in the open format immediately, and one **Undo** reverses it. Use `--format 16x9` to open the landscape version.
+The panel opens in **Quick edit** for changes to existing elements. Try “Hold this title for another half second and lower the pop sound by 20%.” The director gets your prompt, recent messages, selection, playhead time and editable properties. You can also drag a clip edge to trim it. Studio saves the trim when you release the edge.
 
-AIVIS can change existing text, styling, position, title animation and timing, visibility, audio levels and fades. Use the timeline for cuts and clip order. Studio saves a trim when you release the clip edge. When you send a prompt, the director receives your request, recent messages, selection, playhead time and editable properties. Add `--director-model astra-6.3 --auth-mode subscription` to use your Codex login for this session.
+**Composition** edits the open project’s `index.html`. Try “Cut the scene here, move the rest up and keep the music in sync” or “Add a two-second closing shot with a gold box that draws around the title. Play a whoosh as the box appears.” You can change clip order, add subtitles, replace narration and write custom GSAP effects in the same request.
+
+Use Composition with projects you trust. Along with your prompt and editing context, the director receives the HTML, local asset names and available durations. The HTML includes inline code and text. HyperFrames runs generated code in the preview and renderer.
+
+AIVIS can reuse project audio or make a fast whoosh, heavy whoosh, bass impact, riser, glitch or pop locally. New narration goes to the configured voice provider. With ElevenLabs selected, you can also describe a new sound. **Generation can spend credits immediately.** Undo keeps the audio files for Redo and cannot refund credits. The example above disables provider audio for this session. Omit `--tts-provider none` from `edit` to use your configured provider.
+
+If the panel lacks **Composition**, [build from source](#build-from-source) to try it. Add `--director-model astra-6.3 --auth-mode subscription` to the `edit` command to use your Codex login for this session.
 
 ### Review and render
 
@@ -215,6 +221,8 @@ For a feature callout, add an object to the `heroOverlays` array in `blueprint.j
 
 When Studio has caption cues from a transcript or narration, it writes SRT and WebVTT files to `publish/`. Pass the override to `compose` or `produce` to change whether the words appear in the video.
 
+If you change subtitles in **Composition**, the next render uses the saved text and timing for that format’s SRT file. Removing the last cue removes that file on the next render. The shared `subtitles.srt` and `subtitles.vtt` files follow landscape edits. Without a landscape edit, they use the original captions or, if none exist, the vertical cues.
+
 | Format | Default | Override |
 | --- | --- | --- |
 | 9:16 vertical | Centered captions in the lower third | `--no-burn-captions-9x16` |
@@ -242,7 +250,7 @@ To keep the original game audio without narration, pass `--tts-provider none`. A
 
 | `--tts-provider` or `TTS_PROVIDER` | How it works |
 | --- | --- |
-| `auto` | Tries HeyGen in HeyGen mode with credentials, then ElevenLabs if configured. Otherwise skips narration. |
+| `auto` (default) | Tries HeyGen in HeyGen mode with credentials, then ElevenLabs if configured. Otherwise skips narration. |
 | `elevenlabs` | Uses `ELEVENLABS_API_KEY` and word timestamps for captions. Set `ELEVENLABS_VOICE_ID` and `ELEVENLABS_MODEL_ID` to choose the voice and model. |
 | `heygen` | Uses Starfish in HeyGen mode with `HEYGEN_API_KEY` or a saved `hyperframes auth login` session. Set `HEYGEN_VOICE_ID` to choose a voice. |
 | `none` | Uses gameplay sound and available clip transcripts. |
@@ -296,7 +304,7 @@ For all options, run `aivis-studio <command> --help`.
 | `aivis-studio produce` | Plan, compose, check and render both videos | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>`, `--max-repairs <n>`, `--render-target <local\|cloud>` |
 | `aivis-studio plan` | Choose shots and write the brief, storyboard, script and edit decisions | `--manifest <path>`, `--input <path-or-id>`, `--scenario <prompt>`, `--director-model <id>`, `--max-clips <n>`, `--target-duration <sec>`, `--fps <30\|60>`, `--output <dir>` |
 | `aivis-studio compose` | Prepare media and build both editable projects | `--run <dir>`, `--director-model <id>`, `--tts-provider <id>`, `--bgm-file <path>`, `--generative-graphics` |
-| `aivis-studio edit` | Open one format in the browser or copy it to HyperFrames Desktop | `--run <dir>`, `--format <9x16\|16x9>`, `--desktop`, `--director-model <model>` |
+| `aivis-studio edit` | Open one format in the browser or copy it to HyperFrames Desktop | `--run <dir>`, `--format <9x16\|16x9>`, `--desktop`, `--director-model <model>`, `--tts-provider none` |
 | `aivis-studio kino export` | Save a local editable Kino package | `--run <dir>`, `--format <9x16\|16x9>` |
 | `aivis-studio kino open` | Import the package into a new Kino project | `--package <folder>` |
 | `aivis-studio catch-up` | Inspect the saved timelines and their durations | `--run <dir>`, `--json` |

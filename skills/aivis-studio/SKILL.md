@@ -89,11 +89,17 @@ Use the same run folder for each step. These examples use the director selected 
    ```bash
    aivis-studio compose --run ./runs/edit --tts-provider none
    ```
-3. Open the cut in the browser. For a request about a specific element, select it and choose **Comment with AIVIS**. For the whole cut, use **Ask AIVIS**. The director receives the prompt, recent messages, selection, playhead time and editable properties. **Apply** saves changes to the open format. One Undo reverses the request.
+3. Open the cut in the browser. Use **Ask AIVIS** or select a layer and choose **Comment with AIVIS**. The panel opens in **Quick edit**. To edit entire scenes, select **Composition** at the top. Type the request and press **Apply** to save changes immediately in the open format. One **Undo** restores the previous timeline.
    ```bash
-   aivis-studio edit --run ./runs/edit --format 9x16
+   aivis-studio edit --run ./runs/edit --format 9x16 --tts-provider none
    ```
-   Use the timeline for cuts and clip order. To review the other format, repeat the command with `--format 16x9`. Inspect saved edits with `aivis-studio catch-up --run ./runs/edit`. Add `--desktop` to `edit` only for a separate copy in HyperFrames Desktop. The copy lives in `handoffs/`. Desktop edits leave the browser timelines unchanged.
+   **Quick edit** sends the director the prompt, recent messages, selection, playhead time and editable properties. Use it for changes like a longer title or quieter music.
+
+   **Composition** sends the prompt and context along with the open format’s `index.html`, project asset names and available durations. Move the playhead to the cut and ask for an edit such as “Insert a two-second card here, animate a border around the text and shift the remaining scenes.” You can also reorder or remove scenes, change video and audio clips, edit subtitles and create custom effects. HyperFrames runs generated code immediately. Use trusted projects.
+
+   The example disables provider audio for this editor session. AIVIS can reuse local assets or make a fast whoosh, heavy whoosh, bass impact, riser, glitch or pop offline. Omit `--tts-provider none` from `edit` to use your configured provider. New narration and custom ElevenLabs sounds can spend credits without another prompt. Undo keeps the files for Redo.
+
+   To review the other format, repeat the command with `--format 16x9`. Inspect saved edits with `aivis-studio catch-up --run ./runs/edit`. Add `--desktop` to `edit` only for a separate copy in HyperFrames Desktop. The copy lives in `handoffs/`. Desktop edits leave the browser timelines unchanged.
 
 4. Check both layouts. The critic runs HyperFrames lint and layout checks, captures frames, and scores the images. With `GEMINI_API_KEY` set, Gemini receives the frames first, even if another director planned the edit. See the [security policy](https://github.com/msk-one/aivis-studio/blob/main/SECURITY.md) for provider details. Use `--max-repairs 0` to preserve manual edits. For automatic repairs, copy `projects/` outside the run folder first, then omit that flag. A repair can rebuild both projects.
    ```bash
