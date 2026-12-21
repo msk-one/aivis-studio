@@ -1,7 +1,7 @@
 import postcss from "postcss";
 import { z } from "zod";
 import { isValidWebGlShader } from "../compiler/shaders.js";
-import { assetFile, localPath, type Asset } from "./assets.js";
+import { assetFile, localPath, mediaKind, type Asset } from "./assets.js";
 import { attr, attribute, content, parent, replace, type Element, type Project } from "./source.js";
 
 type Finding = { severity: string; code: string; message: string };
@@ -152,6 +152,12 @@ function dependencies(project: Project) {
   return values;
 }
 
+function cssFiles(css: string) {
+  return Array.from(css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi), (m) => m[1]!.trim()).filter(
+    (path) => !path.startsWith("#"),
+  );
+}
+
 export async function checkComposition(
   root: string,
   before: Project,
@@ -172,6 +178,17 @@ export async function checkComposition(
   if (JSON.stringify(dependencies(before)) !== JSON.stringify(dependencies(after)))
     throw Error("Keep the original dependencies. Use local media and inline animation code.");
   const byName = new Map(assets.map((a) => [a.path, a]));
+  // The prompt inventory is bounded. Preserve references already in the cut
+  // even when that inventory is full. local() still verifies each file on disk.
+  for (const el of before.elements) {
+    const css = el.tagName === "style" ? content(el) : attr(el, "style");
+    for (const ref of [attr(el, "src"), attr(el, "poster"), ...cssFiles(css ?? "")]) {
+      if (!ref) continue;
+      const path = ref.replace(/^\.\//, "");
+      const kind = mediaKind(path);
+      if (kind && !byName.has(path)) byName.set(path, { kind, path });
+    }
+  }
   const checked = new Set<string>();
   async function local(src: string) {
     const path = localPath(src);
@@ -193,8 +210,7 @@ export async function checkComposition(
         throw Error("Invalid CSS in " + (attr(el, "id") ?? el.tagName));
       }
       if (/@import\b/i.test(css)) throw Error("Use existing project styles.");
-      for (const match of css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi))
-        if (!match[1]!.startsWith("#")) await local(match[1]!.trim());
+      for (const ref of cssFiles(css)) await local(ref);
     }
     for (const field of ["data-automation", "data-composition-variables"]) {
       const json = attr(el, field);

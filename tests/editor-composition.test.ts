@@ -8,6 +8,7 @@ import { handleEditor } from "../src/editor/server.js";
 import { attr, parseSource } from "../src/editor/source.js";
 import { captions, savedCaptions } from "../src/editor/captions.js";
 import { generateSfxWavBuffer } from "../src/media/sfx.js";
+import { probeMediaDurationSec } from "../src/media/voice.js";
 import { writeSubtitleSidecars } from "../src/publish/subtitles.js";
 import type { StudioConfig, StudioDirector } from "../src/types/core.js";
 
@@ -190,6 +191,19 @@ describe("composition editing", () => {
       /Private/,
     );
   });
+  it("can edit a cut that already uses more files than fit in the director's asset list", async () => {
+    const files = Array.from({ length: 257 }, (_, i) => "assets/" + i + ".png");
+    await Promise.all(files.map((name) => writeFile(join(project, name), "fixture")));
+    const images = files.map((name) => '<img src="' + name + '">').join("");
+    const original = html.replace("Bye</h1>", "Bye</h1>" + images);
+    const context = await compositionContext(project, parseSource(original), none);
+    expect(JSON.parse(context.describe({})).assets.length).toBeLessThanOrEqual(256);
+    const edit = { summary, edits: [insert(4, title)], audio: [] };
+    const plan = await context.prepare(edit);
+    expect((await plan.apply!()).source).toContain(images);
+    await rm(join(project, files[0]!));
+    await expect(context.prepare(edit)).rejects.toThrow(/Missing/);
+  });
   it("rejects malformed or inconsistent source before any files or audio calls", async () => {
     const context = await compositionContext(project, parseSource(html), none);
     for (const edit of [
@@ -290,6 +304,39 @@ describe("generated audio", () => {
     elevenlabsVoiceId: "fixture",
   } as StudioConfig;
   afterEach(() => vi.unstubAllGlobals());
+  it("keeps narration in each planned slot and retains the full recording", async () => {
+    const sample = generateSfxWavBuffer("riser_tension");
+    const provider = vi
+      .fn()
+      .mockResolvedValue(Response.json({ audio_base64: sample.toString("base64") }));
+    vi.stubGlobal("fetch", provider);
+    const context = await compositionContext(project, parseSource(html), eleven);
+    const plan = await context.prepare({
+      summary,
+      edits: [
+        insert(
+          5,
+          [
+            '<audio id="first" class="clip" src="generate:line" data-start="3" data-duration="1" data-track-index="5"></audio>',
+            '<audio id="next" class="clip" src="generate:line" data-start="4" data-duration="1.5" data-track-index="5"></audio>',
+          ].join("\n"),
+        ),
+      ],
+      audio: [voice],
+    });
+    const result = await plan.apply!();
+    const clips = parseSource(result.source).elements.filter((el) => el.tagName === "audio");
+    expect(clips.map((el) => [attr(el, "data-start"), attr(el, "data-duration")])).toEqual([
+      ["3", "1"],
+      ["4", "1.2"],
+    ]);
+    expect(result.summary).toMatch(/trimmed.*narration.*3s/i);
+    expect(result.summary).not.toContain("4s");
+    expect(provider).toHaveBeenCalledTimes(1);
+    const src = attr(clips[0]!, "src")!;
+    expect(attr(clips[1]!, "src")).toBe(src);
+    expect(await probeMediaDurationSec(join(project, src))).toBeCloseTo(1.2);
+  });
   it("turns narration and an effect into project files without a second approval or repeated generation", async () => {
     const sample = generateSfxWavBuffer("whoosh_heavy");
     const provider = vi

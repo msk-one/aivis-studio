@@ -15,6 +15,11 @@ const types = {
   font: /\.(?:woff2?|otf|ttf)$/i,
 };
 
+export function mediaKind(path: string) {
+  const extension = extname(path);
+  return (Object.keys(types) as Asset["kind"][]).find((kind) => types[kind].test(extension));
+}
+
 export function localPath(value: string) {
   const relative = value.replace(/^\.\//, "");
   if (
@@ -57,9 +62,7 @@ export async function mediaLibrary(root: string): Promise<Asset[]> {
       ) {
         await visit(join(dir, file.name), path + "/", depth + 1);
       } else if (file.isFile()) {
-        const kind = (Object.keys(types) as Asset["kind"][]).find((k) =>
-          types[k].test(extname(file.name)),
-        );
+        const kind = mediaKind(file.name);
         if (kind) assets.push({ kind, path });
       }
     }

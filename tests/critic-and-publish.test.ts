@@ -16,6 +16,7 @@ import {
 } from "../src/critic/index.js";
 import {
   assemblePublishBundle,
+  formatPublishMarkdown,
   masterVideoWithLoudnorm,
   parseLoudnormJson,
   verifyRenderedVideo,
@@ -872,6 +873,17 @@ describe("Real FFmpeg 2-Pass -14 LUFS Mastering, Post-Verify & Publish Bundle", 
     const qaCert = JSON.parse(await readFile(artifacts.qaCertificatePath, "utf8"));
     expect(qaCert.hyperframesMode).toBe("local");
     expect(qaCert.overallPassed).toBe(true);
+    for (const subtitlesSrtPath of [undefined, "subtitles.srt"]) {
+      const verticalOnly = formatPublishMarkdown({
+        runId: "run-test-001",
+        blueprint: bp,
+        copy,
+        qaCertificate: qaCert,
+        subtitles: { subtitles9x16SrtPath: "subtitles_9x16.srt", subtitlesSrtPath },
+      });
+      expect(verticalOnly).toContain("subtitles_9x16.srt");
+      expect(verticalOnly).not.toContain("Upload ");
+    }
   });
 
   it("masters synthetic MP4 with streamCopyVideo=true using -c:v copy, normalizes audio to ~-14 LUFS, and passes verifyRenderedVideo", async () => {

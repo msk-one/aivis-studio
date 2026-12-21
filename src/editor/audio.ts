@@ -67,6 +67,7 @@ export function planAudio(project: Project, audio: Request[], config: StudioConf
     if (
       el.tagName !== "audio" ||
       !attr(el, "data-duration") ||
+      Number(attr(el, "data-start") ?? 0) >= project.duration ||
       Number(attr(el, "data-media-start") ?? 0) !== 0 ||
       Number(attr(el, "data-playback-rate") ?? 1) !== 1
     )
@@ -103,7 +104,7 @@ export async function renderAudio(
   if (!(await lstat(assets)).isDirectory()) throw Error("Use a regular project assets directory.");
   const outputDir = await mkdtemp(join(assets, "aivis-"));
   const patches: Patch[] = [];
-  let truncated = false;
+  const trimmed: string[] = [];
   let generated = 0;
   let index = 0;
   for (const { nodes, request, effect } of jobs.values()) {
@@ -147,12 +148,13 @@ export async function renderAudio(
       }
     } else throw Error("Missing audio source.");
     for (const el of nodes) {
-      const remaining = project.duration - Number(attr(el, "data-start") ?? 0);
-      const length =
-        request?.kind === "voice" ? seconds : Math.min(seconds, Number(attr(el, "data-duration")));
-      if (length > remaining + 0.01) truncated = true;
+      const start = Number(attr(el, "data-start") ?? 0);
+      const planned = Number(attr(el, "data-duration"));
+      // Lint checked this slot before synthesis. Never extend it into the next clip.
+      const length = Math.min(planned, project.duration - start, seconds);
+      if (request?.kind === "voice" && seconds - length > 1e-6) trimmed.push(start + "s");
       patches.push(attribute(el, "src", "assets/" + basename(outputDir) + "/" + filename));
-      patches.push(attribute(el, "data-duration", String(+Math.min(length, remaining).toFixed(4))));
+      if (length < planned) patches.push(attribute(el, "data-duration", String(length)));
     }
   }
   const note =
@@ -162,6 +164,11 @@ export async function renderAudio(
         (generated === 1 ? " audio clip." : " audio clips.") +
         " Undo keeps the files."
       : "") +
-    (truncated ? " The last line runs past the cut. Extend the timeline to hear it in full." : "");
+    (trimmed.length
+      ? " Trimmed narration at " +
+        trimmed.slice(0, 3).join(", ") +
+        (trimmed.length > 3 ? " and " + (trimmed.length - 3) + " more positions" : "") +
+        ". The project keeps the full audio. Make room on the timeline to play it all."
+      : "");
   return { source: replace(project.html, patches), note };
 }
