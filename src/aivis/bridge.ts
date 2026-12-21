@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
-import { Stage1ManifestSchema } from "../schemas/manifest.js";
+import { isDeepStrictEqual, promisify } from "node:util";
+import {
+  ReviewAuditSchema, ReviewIndexSchema, ReviewRankingSchema, Stage1ManifestSchema,
+} from "../schemas/manifest.js";
 import { ensureWithinDirectory, redactSecrets, stripHeygenEnv } from "../security.js";
 import type { ResolvedStage1Bundle, StudioConfig } from "../types/core.js";
 
@@ -150,9 +152,34 @@ interface Stage1Invocation extends ResolveStage1BundleInput {
 export async function reviewStage1(input: Stage1Invocation): Promise<string> {
   const outDir = path.resolve(input.workDir);
   await invokeStage1(input, "review", outDir);
-  const result = path.join(outDir, "ranked.json");
-  if (!fs.existsSync(result)) throw new Error("Stage 1 did not write ranked.json.");
-  return result;
+  return validateStage1Review(outDir, input.config.stage1Backend ?? "api");
+}
+
+export function validateStage1Review(outDir: string, backend: "api" | "antigravity"): string {
+  const read = (file: string): unknown => JSON.parse(fs.readFileSync(path.join(outDir, file), "utf8"));
+  const audit = ReviewAuditSchema.parse(read("watch_audit.json"));
+  const ranking = ReviewRankingSchema.parse(read("ranked.json"));
+  if (ranking.run_id !== audit.run_id || ranking.backend !== backend) {
+    throw new Error("Stage 1 rankings do not match the watch audit or selected backend.");
+  }
+  const durations = new Map<string, number>();
+  for (const [i, cert] of audit.certificates.entries()) {
+    const file = `indexes/${String(i).padStart(3, "0")}.json`;
+    const index = ReviewIndexSchema.parse(read(file));
+    if (!isDeepStrictEqual(cert, index.certificate)) {
+      throw new Error(`The Stage 1 watch audit does not match ${file}.`);
+    }
+    durations.set(cert.file_id, cert.duration_sec);
+  }
+  for (const [i, moment] of ranking.moments.entries()) {
+    const duration = durations.get(moment.source_file_id);
+    const { action_start_sec: start, peak_sec: peak, action_end_sec: end } = moment.analysis;
+    if (moment.rank !== i + 1 || duration === undefined || start >= end ||
+        start > peak || peak > end || end > duration + 0.001) {
+      throw new Error(`Stage 1 moment ${i + 1} has an invalid rank, source or time range.`);
+    }
+  }
+  return path.join(outDir, "ranked.json");
 }
 
 async function invokeStage1(input: Stage1Invocation, operation: "run" | "review", stage1OutDir: string) {

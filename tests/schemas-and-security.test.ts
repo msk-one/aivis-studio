@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadValidatedManifestBundle, resolveStage1Bundle, reviewStage1 } from "../src/aivis/bridge.js";
+import {
+  loadValidatedManifestBundle, resolveStage1Bundle, reviewStage1, validateStage1Review,
+} from "../src/aivis/bridge.js";
 import { testCertificate } from "./stage1-fixture.js";
 import {
   loadStudioConfig,
@@ -364,6 +366,17 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
   it.skipIf(process.platform === "win32")("routes review through the subscription without forwarding Google API keys", async () => {
     const root = makeTempDir("aivis-review-");
     const runner = path.join(root, ".venv", "bin", "python");
+    const cert = testCertificate("source");
+    const audit = {
+      run_id: "r1", total_source_videos: 1, all_videos_verified_100_percent: true, certificates: [cert],
+    };
+    const index = {
+      asset: { file_id: cert.file_id }, probe: { duration_sec: 10 }, certificate: cert,
+      beats: [{ start_sec: 0, end_sec: 10, summary: "The player rotates the bridge." }],
+    };
+    const ranking = {
+      run_id: audit.run_id, backend: "antigravity", scoring_model: "gemini-4-neon", moments: [],
+    };
     fs.mkdirSync(path.dirname(runner), { recursive: true });
     fs.writeFileSync(runner, [
       "#!/bin/sh", "set -eu",
@@ -372,7 +385,10 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
       'test -z "${GEMINI_API_KEY:-}${GOOGLE_API_KEY:-}" || exit 3',
       'test "$AIVIS_AGY_BIN" = /tmp/stub-agy || exit 4',
       'test "$6" = --out || exit 5',
-      'printf "{}" > "$7/ranked.json"',
+      'mkdir "$7/indexes"',
+      `printf '%s' '${JSON.stringify(index)}' > "$7/indexes/000.json"`,
+      `printf '%s' '${JSON.stringify(audit)}' > "$7/watch_audit.json"`,
+      `printf '%s' '${JSON.stringify(ranking)}' > "$7/ranked.json"`,
     ].join("\n"), { mode: 0o700 });
     const opts = {
       inputSource: root, workDir: path.join(root, "review"), scenarioPrompt: "Build a bridge",
@@ -382,6 +398,32 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
     expect(await reviewStage1(opts)).toBe(path.join(opts.workDir, "ranked.json"));
     await expect(reviewStage1(opts)).rejects.toThrow(/empty review/);
     await expect(reviewStage1({ ...opts, inputSource: "--flag" })).rejects.toThrow(/leading hyphens/i);
+    const validate = () => validateStage1Review(opts.workDir, "antigravity");
+    const write = (file: string, value: unknown) =>
+      fs.writeFileSync(path.join(opts.workDir, file), JSON.stringify(value));
+    const moment = {
+      rank: 1, source_file_id: "source",
+      analysis: { action_start_sec: 0, peak_sec: 1, action_end_sec: 5, reject_clip: false },
+      scores: { composite_score: 80, scenario_relevance: 80, virality_potential: 80,
+        hook_strength_first_2s: 80, visual_clarity: 80, audio_reaction_energy: 80, mean_confidence: 0.9 },
+    };
+    write("ranked.json", { ...ranking, moments: [moment] });
+    expect(validate()).toBe(path.join(opts.workDir, "ranked.json"));
+    for (const bad of [
+      {}, { ...ranking, run_id: "other" }, { ...ranking, backend: "api" },
+      { ...ranking, moments: [{ ...moment, source_file_id: "unknown" }] },
+      { ...ranking, moments: [{ ...moment, analysis: { ...moment.analysis, action_end_sec: 11 } }] },
+    ]) {
+      write("ranked.json", bad);
+      expect(validate).toThrow();
+    }
+    write("ranked.json", ranking);
+    write("indexes/000.json", { ...index, beats: [{ ...index.beats[0], start_sec: 1 }] });
+    expect(validate).toThrow(/timeline/);
+    write("indexes/000.json", { ...index, certificate: { ...cert, relative_display_path: "other" } });
+    expect(validate).toThrow(/does not match/);
+    write("watch_audit.json", { ...audit, total_source_videos: 2 });
+    expect(validate).toThrow(/distinct/);
   });
 
   it("blocks leading-hyphen inputSource flag injection and path-traversal clip_relpath in bridge", async () => {
@@ -484,6 +526,9 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
       { source_certificates: [{ ...cert, window_audits: [{...window, canary_results: []}] }] },
       { source_certificates: [{ ...cert, window_audits: [{...window, window_end_sec: 11}] }] },
       { source_certificates: [{ ...cert, window_audits: [{...window, canary_results: [{passed: true}]}] }] },
+      { source_certificates: [{ ...cert, window_audits: [{ ...window, canary_results: [
+        { passed: true, timestamp_sec: 1, match_probability: 0.1 },
+      ] }] }] },
       { source_certificates: [testCertificate("f1", 3)] },
     ]) {
       expect(Stage1ManifestSchema.safeParse({ ...valid, ...patch }).success).toBe(false);

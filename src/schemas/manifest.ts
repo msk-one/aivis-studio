@@ -106,13 +106,60 @@ const SourceCertificate = z.object({
     const samples = audit.canary_results;
     if (audit.window_start_sec >= audit.window_end_sec || audit.window_end_sec > cert.duration_sec + 0.001 ||
         !samples.length || samples.some((s) => s.timestamp_sec < audit.window_start_sec - 0.001 ||
-          s.timestamp_sec > audit.window_end_sec + 0.001) ||
+          s.timestamp_sec > audit.window_end_sec + 0.001 ||
+          s.match_probability < 0.5 || (s.passed && s.match_probability < 0.75)) ||
         samples.filter((s) => !s.passed).length > (samples.length > 2 ? 1 : 0)) return false;
     if (audit.window_start_sec > end + 0.001) return false;
     end = Math.max(end, audit.window_end_sec);
   }
   return end > 0 && end >= cert.duration_sec - 0.001;
 }, "Incomplete Stage 1 watch coverage. Reindex this recording.");
+
+export const ReviewAuditSchema = z.object({
+  run_id: z.string().min(1),
+  total_source_videos: z.number().int().positive(),
+  all_videos_verified_100_percent: z.literal(true),
+  certificates: z.array(SourceCertificate).min(1),
+}).refine((audit) => audit.certificates.length === audit.total_source_videos &&
+  new Set(audit.certificates.map((c) => c.file_id)).size === audit.total_source_videos,
+  "Stage 1 needs a distinct watch certificate for every recording.");
+
+export const ReviewIndexSchema = z.object({
+  asset: z.object({ file_id: z.string().min(1) }),
+  probe: z.object({ duration_sec: z.number().positive() }),
+  certificate: SourceCertificate,
+  beats: z.array(z.object({
+    start_sec: z.number().nonnegative(),
+    end_sec: z.number().positive(),
+    summary: z.string().trim().min(1),
+  })).min(1),
+}).refine(({ asset, probe, certificate, beats }) => {
+  if (asset.file_id !== certificate.file_id ||
+      Math.abs(certificate.duration_sec - probe.duration_sec) > 0.001) return false;
+  let end = 0;
+  for (const beat of beats) {
+    if (beat.end_sec <= beat.start_sec || Math.abs(beat.start_sec - end) > 0.001) return false;
+    end = beat.end_sec;
+  }
+  return Math.abs(end - probe.duration_sec) <= 0.001;
+}, "Incomplete Stage 1 observation timeline.");
+
+export const ReviewRankingSchema = z.object({
+  run_id: z.string().min(1),
+  backend: z.enum(["api", "antigravity"]),
+  scoring_model: z.string().min(1),
+  moments: z.array(z.object({
+    rank: z.number().int().positive(),
+    source_file_id: z.string().min(1),
+    analysis: z.object({
+      action_start_sec: z.number().nonnegative(),
+      peak_sec: z.number().nonnegative(),
+      action_end_sec: z.number().positive(),
+      reject_clip: z.literal(false),
+    }),
+    scores: CalibratedClipScoresSchema,
+  })),
+});
 
 export const Stage1ManifestSchema: z.ZodType<Stage1Manifest> = z.object({
   schema_version: z.string().min(1),
