@@ -335,6 +335,7 @@ export function validateApiKeyForDirector(config: StudioConfig): void {
 export interface SafeStudioConfigSummary {
   repoRoot: string;
   aivisSubmoduleDir: string;
+  stage1Backend: NonNullable<StudioConfig["stage1Backend"]>;
   hyperframesSubmoduleDir: string;
   hyperframesCliBin: string;
   vendorAssetsDir: string;
@@ -360,6 +361,7 @@ export function safeConfigSummary(config: StudioConfig): SafeStudioConfigSummary
   return {
     repoRoot: config.repoRoot,
     aivisSubmoduleDir: config.aivisSubmoduleDir,
+    stage1Backend: config.stage1Backend ?? "api",
     hyperframesSubmoduleDir: config.hyperframesSubmoduleDir,
     hyperframesCliBin: config.hyperframesCliBin,
     vendorAssetsDir: config.vendorAssetsDir,

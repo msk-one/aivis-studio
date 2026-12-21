@@ -575,7 +575,9 @@ export async function runDoctor(
     checks.push({
       id: "stage1_backend", label: "Stage 1 Antigravity subscription",
       status: agy.ok ? "pass" : "fail",
-      detail: agy.ok ? `agy ${agy.versionLine}. Check model access with agy models.` : "Install agy or set AIVIS_AGY_BIN.",
+      detail: agy.ok
+        ? `agy ${agy.versionLine}. Stage 1 ignores API keys. Check model access with agy models.`
+        : "Install agy or set AIVIS_AGY_BIN.",
     });
   }
 
@@ -725,7 +727,9 @@ export async function runDoctor(
   try {
     const resolvedAuth = await resolveEffectiveDirectorAuth(config);
     activeKeyValid = true;
-    activeKeyDetail = `director=${config.directorModel} ready via ${resolvedAuth.mode} (${resolvedAuth.detail}) | ${keySummary}`;
+    const effort = config.directorModel === "fable-5.2" && resolvedAuth.mode === "subscription" &&
+      process.env.AIVIS_CLAUDE_EFFORT === "high" ? " effort=high" : "";
+    activeKeyDetail = `director=${config.directorModel}${effort} ready via ${resolvedAuth.mode} (${resolvedAuth.detail}) | ${keySummary}`;
   } catch (err) {
     activeKeyDetail = `${scrubErrorMessage(err, config)} | ${keySummary}`;
   }

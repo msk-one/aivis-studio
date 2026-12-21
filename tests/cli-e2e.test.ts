@@ -256,6 +256,8 @@ describe("CLI & End-to-End Orchestrator", () => {
     const cfg: StudioConfig = {
       ...baseCfg,
       hyperframesMode: "local",
+      stage1Backend: "antigravity",
+      agyBin: process.execPath,
       geminiApiKey: fakeGeminiKey,
       openaiApiKey: fakeOpenAiKey,
       anthropicApiKey: undefined,
@@ -264,6 +266,8 @@ describe("CLI & End-to-End Orchestrator", () => {
     };
 
     const report = await runDoctor(cfg);
+    expect(report.configSummary.stage1Backend).toBe("antigravity");
+    expect(report.checks.find((c) => c.id === "stage1_backend")?.detail).toContain("ignores API keys");
     expect(report.hyperframesMode).toBe("local");
     const modeCheck = report.checks.find((c) => c.id === "hyperframes_mode");
     expect(modeCheck?.status).toBe("pass");
