@@ -6,7 +6,7 @@
   irm https://github.com/msk-one/aivis-studio/releases/latest/download/install.ps1 | iex
 
 .EXAMPLE
-  .\install.ps1 -BundlePath .\aivis-studio-v0.4.0-bundle.zip -InstallDir "$env:LOCALAPPDATA\Programs\aivis-studio"
+  .\install.ps1 -BundlePath .\aivis-studio-v0.5.0-bundle.zip -InstallDir "$env:LOCALAPPDATA\Programs\aivis-studio"
 #>
 param(
   [string]$Version = "latest",

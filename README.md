@@ -145,7 +145,7 @@ Use Composition with projects you trust. Along with your prompt and editing cont
 
 AIVIS can reuse project audio or make a fast whoosh, heavy whoosh, bass impact, riser, glitch or pop locally. New narration goes to the configured voice provider. With ElevenLabs selected, you can also describe a new sound. **Generation can spend credits immediately.** Undo keeps the audio files for Redo and cannot refund credits. The example above disables provider audio for this session. Omit `--tts-provider none` from `edit` to use your configured provider.
 
-If the panel lacks **Composition**, [build from source](#build-from-source) to try it. Add `--director-model astra-6.3 --auth-mode subscription` to the `edit` command to use your Codex login for this session.
+If you don’t see **Composition**, [install Studio 0.5.0 or later](#install-a-release) and reopen the editor. Add `--director-model astra-6.3 --auth-mode subscription` to the `edit` command to use your Codex login for this session.
 
 ### Review and render
 

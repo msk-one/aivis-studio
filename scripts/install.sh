@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Usage:
 #   curl -fsSL https://github.com/msk-one/aivis-studio/releases/latest/download/install.sh | bash
-#   ./install.sh --bundle ./aivis-studio-v0.4.0-bundle.tar.gz
+#   ./install.sh --bundle ./aivis-studio-v0.5.0-bundle.tar.gz
 
 REPO="msk-one/aivis-studio"
 VERSION="latest"
