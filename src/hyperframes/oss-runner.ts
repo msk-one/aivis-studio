@@ -592,6 +592,8 @@ export function createHyperFramesRunner(config: StudioConfig): HyperFramesRunner
     if (subcommand === "preview") {
       env.AIVIS_STUDIO_MODEL = config.directorModel;
       env.AIVIS_AUTH_MODE = config.directorAuthMode;
+      env.TTS_PROVIDER = config.ttsProvider;
+      env.HYPERFRAMES_MODE = config.hyperframesMode;
     }
     if (subcommand === "open") {
       delete env.CLAUDE_CODE_SESSION_ID;

@@ -107,13 +107,20 @@ export function parseSource(html: string): Project {
     if ("tagName" in n && n.sourceCodeLocation?.startTag) elements.push(n);
     if ("childNodes" in n) n.childNodes.forEach(visit);
   }
-  visit(parse(html, { sourceCodeLocationInfo: true }));
+  const errors: string[] = [];
+  visit(
+    parse(html, {
+      sourceCodeLocationInfo: true,
+      onParseError: (e) => errors.push(e.code),
+    }),
+  );
   const root = elements.find((e) => attr(e, "data-composition-id"));
   if (!root || !(Number(attr(root, "data-duration")) > 0))
     throw Error("Open a compiled AIVIS composition.");
   const duration = Number(attr(root, "data-duration"));
   const motions: Motion[] = [];
   const data = new Map<string, { value: unknown; span: Span }>();
+  const timelines = new Set<string>();
   const unsupported: string[] = [];
   for (const el of elements.filter((e) => e.tagName === "script" && !attr(e, "src"))) {
     const loc = el.sourceCodeLocation!;
@@ -126,12 +133,31 @@ export function parseSource(html: string): Project {
       ast = parseScript(code, { ecmaVersion: "latest", sourceType: "module" });
     } catch {
       unsupported.push("Unrecognized inline script");
+      errors.push("Invalid script");
       continue;
     }
     walk(ast, (n) => {
+      if (n.type === "AssignmentExpression") {
+        const { left } = n as import("acorn").AssignmentExpression;
+        if (
+          left.type === "MemberExpression" &&
+          left.object.type === "MemberExpression" &&
+          left.object.property.type === "Identifier" &&
+          left.object.property.name === "__timelines"
+        ) {
+          if (left.property.type === "Literal" && typeof left.property.value === "string")
+            timelines.add(left.property.value);
+          if (!left.computed && left.property.type === "Identifier")
+            timelines.add(left.property.name);
+        }
+      }
       if (n.type === "VariableDeclarator") {
         const { id, init } = n as import("acorn").VariableDeclarator;
-        if (init && id.type === "Identifier" && ["TRANSCRIPT", "CAPTION_PAGES"].includes(id.name)) {
+        if (
+          init &&
+          id.type === "Identifier" &&
+          ["TOTAL_DURATION", "TRANSCRIPT", "CAPTION_PAGES"].includes(id.name)
+        ) {
           data.set(id.name, { value: constant(init, duration), span: span(init) });
         }
       }
@@ -185,7 +211,7 @@ export function parseSource(html: string): Project {
       });
     });
   }
-  return { html, elements, root, duration, motions, data, unsupported };
+  return { html, elements, root, duration, motions, data, unsupported, errors, timelines };
 }
 export interface Project {
   html: string;
@@ -195,4 +221,6 @@ export interface Project {
   motions: Motion[];
   data: Map<string, { value: unknown; span: Span }>;
   unsupported: string[];
+  errors: string[];
+  timelines: Set<string>;
 }

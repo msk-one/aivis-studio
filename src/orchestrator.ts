@@ -1,4 +1,5 @@
 import { openDesktop } from "./editor/desktop.js";
+import { savedCaptions } from "./editor/captions.js";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -1557,6 +1558,8 @@ export async function runRender(
     words: state.media?.allWordsTimeline ?? [],
     captionPages9x16: projects.vertical.captionPages,
     captionPages16x9: projects.landscape.captionPages,
+    edited9x16: await savedCaptions(projects.vertical.projectDir),
+    edited16x9: await savedCaptions(projects.landscape.projectDir),
     maxDurationSec: Math.max(expected9x16DurationSec, expected16x9DurationSec),
   });
 

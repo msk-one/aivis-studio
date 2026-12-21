@@ -93,6 +93,31 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.av-scope {
+  display: flex;
+  flex-shrink: 0;
+  gap: 3px;
+  padding: 3px;
+  margin: 12px 12px 0;
+  background: var(--color-input);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.av-scope button {
+  flex: 1;
+  border-radius: 7px;
+  padding: 6px;
+  font-weight: 600;
+}
+.av-scope button[aria-pressed="true"] {
+  background: var(--color-on);
+  color: var(--color-accent-ink);
+}
+.av-permissions {
+  color: var(--color-text-2);
+  font-size: 11px;
+  margin: 0 16px 10px;
+}
 .av-welcome strong {
   font-size: 15px;
 }
@@ -149,6 +174,7 @@
   text-overflow: ellipsis;
 }
 .av-context time {
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 .av-panel textarea {

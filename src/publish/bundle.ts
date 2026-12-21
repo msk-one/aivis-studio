@@ -81,28 +81,20 @@ export function formatPublishMarkdown(params: {
   const v = qaCertificate.vertical;
   const l = qaCertificate.landscape;
 
-  const hasSubtitles = Boolean(
-    subtitles?.subtitles16x9SrtPath ||
-      subtitles?.subtitlesSrtPath ||
-      subtitles?.subtitles9x16SrtPath ||
-      subtitles?.subtitlesVttPath,
-  );
   const subtitleUploadFiles = [
     subtitles?.subtitles16x9SrtPath ? `\`${path.basename(subtitles.subtitles16x9SrtPath)}\`` : null,
     subtitles?.subtitlesSrtPath ? `\`${path.basename(subtitles.subtitlesSrtPath)}\`` : null,
     subtitles?.subtitlesVttPath ? `\`${path.basename(subtitles.subtitlesVttPath)}\`` : null,
   ].filter(Boolean);
-  const youtubeSubtitlesNote = hasSubtitles
+  // Shared files can contain only the vertical cues when landscape has no track.
+  const verticalOnly = subtitles?.subtitles9x16SrtPath && !subtitles.subtitles16x9SrtPath;
+  const youtubeSubtitlesNote = subtitleUploadFiles.length && !verticalOnly
     ? [
         "",
         "### Closed Captions / Subtitles Sidecars (YouTube & Reddit 16:9)",
-        `Landscape \`final_16x9.mp4\` keeps the gameplay frame clean without burned-in subtitles. Upload ${subtitleUploadFiles.join(" / ")} directly as closed-caption sidecars in YouTube Studio or Reddit.`,
+        `Upload ${subtitleUploadFiles.join(" / ")} with \`final_16x9.mp4\` in YouTube Studio or Reddit.`,
       ]
-    : [
-        "",
-        "### Closed Captions / Subtitles Sidecars (YouTube & Reddit 16:9)",
-        "Landscape `final_16x9.mp4` keeps the frame clean; attach `subtitles_16x9.srt` / `subtitles.srt` sidecar files when narration/transcript cues are present.",
-      ];
+    : [];
 
   const shortsSubtitlesNote = subtitles?.subtitles9x16SrtPath
     ? [

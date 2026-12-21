@@ -37,10 +37,13 @@ type Props = {
   undo(): void;
   canUndo: boolean;
 };
-type Message = { role: "user" | "assistant"; text: string };
+type Scope = "quick" | "composition";
+type Message = { role: "user" | "assistant"; text: string; scope: Scope };
 function target(selection: DomEditSelection) {
   // The sealed preview exposes a detached stand-in for element. Read its source identity.
-  return selection.dataAttributes["var-text"] || selection.id || "";
+  return (
+    selection.dataAttributes["var-text"] || selection.id || selection.dataAttributes["hf-id"] || ""
+  );
 }
 async function revision(source: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
@@ -60,6 +63,9 @@ export function AivisPanel({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState<DomEditSelection | null>(null);
+  const [whole, setWhole] = useState(false);
+  const [scope, setScope] = useState<Scope>("quick");
+  const composition = scope === "composition";
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState("");
@@ -72,11 +78,14 @@ export function AivisPanel({
   const current = useRef(path);
   current.current = path;
   const time = usePlayerStore((state) => (open ? state.currentTime : 0));
-  const focus = comment ?? selection;
+  const focus = whole ? null : (comment ?? selection);
+  const conversation = messages.filter((message) => message.scope === scope);
+  useEffect(() => setWhole(false), [selection]);
   useEffect(() => {
     active.current = true;
     function show(e: Event) {
       setComment((e as CustomEvent).detail ?? null);
+      setWhole(false);
       setOpen(true);
       requestAnimationFrame(() => input.current?.focus());
     }
@@ -88,7 +97,7 @@ export function AivisPanel({
   }, []);
   useEffect(() => {
     thread.current?.scrollTo(0, thread.current.scrollHeight);
-  }, [open, messages, busy, error]);
+  }, [open, messages, busy, error, scope]);
   if (!open) return null;
 
   async function send(action: "edit" | "desktop" | "kino-export" | "kino-open") {
@@ -96,7 +105,9 @@ export function AivisPanel({
     if (busy || (action === "edit" && !prompt)) return;
     setBusy(
       action === "edit"
-        ? "Editing…"
+        ? composition
+          ? "Editing the composition…"
+          : "Editing…"
         : action === "kino-open"
           ? "Opening Kino and checking the timeline…"
           : "Preparing a copy…",
@@ -126,8 +137,11 @@ export function AivisPanel({
           revision: await revision(before),
           ...(action === "edit" && {
             prompt,
+            scope,
             playhead: time,
-            messages: messages.slice(-6),
+            messages: conversation
+              .slice(-6)
+              .map(({ role, text }) => ({ role, text: text.slice(0, 2000) })),
             selection: selected,
           }),
         }),
@@ -162,11 +176,12 @@ export function AivisPanel({
       }
       setMessages((list) => [
         ...list,
-        { role: "user", text: prompt },
-        { role: "assistant", text: result.summary },
+        { role: "user", text: prompt, scope },
+        { role: "assistant", text: result.summary, scope },
       ]);
       setDraft("");
       setComment(null);
+      if (result.source && composition) setWhole(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reach AIVIS. Retry the request.");
     } finally {
@@ -199,19 +214,51 @@ export function AivisPanel({
           ✕
         </button>
       </header>
+      <div className="av-scope" role="group" aria-label="Editing mode">
+        {(["quick", "composition"] as const).map((mode) => (
+          <button
+            type="button"
+            key={mode}
+            disabled={!!busy}
+            aria-pressed={scope === mode}
+            onClick={() => {
+              setScope(mode);
+              setError("");
+              setStatus("");
+              input.current?.focus();
+            }}
+          >
+            {mode === "quick" ? "Quick edit" : "Composition"}
+          </button>
+        ))}
+      </div>
       <div className="av-thread" ref={thread} role="log">
-        {!messages.length && (
+        {!conversation.length && (
           <div className="av-welcome">
-            <strong>{focus ? "What should change?" : "Edit this format"}</strong>
+            <strong>
+              {composition
+                ? "Edit the whole cut"
+                : focus
+                  ? "What should change?"
+                  : "Adjust an element"}
+            </strong>
             <p>
-              Change a title, adjust its timing or mix the audio. Select an element to comment on
-              it.
+              {composition
+                ? "Move the playhead to a scene or select a layer. Describe what you want to add, change or remove."
+                : "Change text, timing or volume. Switch to Composition to cut scenes, add voiceover or create effects."}
             </p>
-            {[
-              "Make the title 15% larger",
-              "Keep the title up half a second longer",
-              "Lower the music by 20%",
-            ].map((example) => (
+            {(composition
+              ? [
+                  "Insert a 2s title card here and shift the rest",
+                  "Remove this scene and close the gap",
+                  "Add a glowing box and a soft pop on the title",
+                ]
+              : [
+                  "Make the title 15% larger",
+                  "Keep the title up half a second longer",
+                  "Lower the music by 20%",
+                ]
+            ).map((example) => (
               <button
                 type="button"
                 key={example}
@@ -226,7 +273,7 @@ export function AivisPanel({
             ))}
           </div>
         )}
-        {messages.map((m, i) => (
+        {conversation.map((m, i) => (
           <p key={i} data-role={m.role}>
             {m.text}
           </p>
@@ -235,6 +282,12 @@ export function AivisPanel({
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}
       </div>
+      {composition && (
+        <p className="av-permissions">
+          The director receives this format’s HTML and asset names. Generated code runs immediately.
+          New audio can spend provider credits.
+        </p>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -242,7 +295,20 @@ export function AivisPanel({
         }}
       >
         <div className="av-context">
-          <span>{focus ? focus.label || target(focus) : "Composition"}</span>
+          <span>{focus ? focus.label || target(focus) : "Whole timeline"}</span>
+          {focus && (
+            <button
+              type="button"
+              disabled={!!busy}
+              aria-label="Clear selection"
+              onClick={() => {
+                setWhole(true);
+                setComment(null);
+              }}
+            >
+              ✕
+            </button>
+          )}
           <time>{time.toFixed(2)}s</time>
         </div>
         <textarea
@@ -251,8 +317,14 @@ export function AivisPanel({
           disabled={!!busy}
           aria-label="Ask AIVIS"
           value={draft}
-          placeholder={focus ? "Comment on this element…" : "Describe an edit…"}
-          maxLength={2000}
+          placeholder={
+            focus
+              ? "Comment on this element…"
+              : composition
+                ? "Describe your cut…"
+                : "Describe an edit…"
+          }
+          maxLength={8000}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -262,7 +334,7 @@ export function AivisPanel({
           }}
         />
         <footer>
-          Applies immediately
+          {composition ? "One Undo for this edit" : "Applies immediately"}
           <button type="submit" disabled={!!busy || !draft.trim()}>
             Apply ↑
           </button>
