@@ -1,5 +1,6 @@
 import type {
   AspectFormat,
+  BrandFontAsset,
   BrandStyleKit,
   CaptionPage,
   EditBlueprint,
@@ -60,7 +61,7 @@ export interface CompiledBrandFontRef {
   weight: string;
   style: "normal" | "italic";
   src: string;
-  format: "woff2" | "truetype" | "opentype";
+  format: BrandFontAsset["format"];
 }
 
 export interface CompiledMediaAssetRefs {

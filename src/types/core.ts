@@ -282,7 +282,7 @@ export interface BrandFontAsset {
   weight: string;
   style: "normal" | "italic";
   sourcePath: string;
-  format: "woff2" | "truetype" | "opentype";
+  format: "woff" | "woff2" | "truetype" | "opentype";
 }
 
 export interface BrandStyleKit {
