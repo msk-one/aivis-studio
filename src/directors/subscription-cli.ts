@@ -854,7 +854,7 @@ export class ClaudeSubscriptionDirector implements StudioDirector {
         "--model",
         process.env.CLAUDE_MODEL?.trim() || "fable",
         "--effort",
-        params.effort,
+        process.env.AIVIS_CLAUDE_EFFORT === "high" ? "high" : params.effort,
         "--system-prompt",
         params.systemPrompt,
         "--tools",
@@ -893,7 +893,7 @@ export class ClaudeSubscriptionDirector implements StudioDirector {
       const res = await this.runner({
         command: cmd.command,
         args,
-        env: buildSubscriptionChildEnv(["ANTHROPIC_API_KEY"]),
+        env: buildSubscriptionChildEnv(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]),
         stdinText: promptBody,
         cwd: tmpDir,
         timeoutMs: this.timeoutMs,

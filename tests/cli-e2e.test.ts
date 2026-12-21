@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildCliProgram } from "../src/cli.js";
+import { testCertificate } from "./stage1-fixture.js";
 import { loadStudioConfig } from "../src/config.js";
 import type { DecisionClientLike } from "../src/critic/index.js";
 import {
@@ -107,6 +108,7 @@ describe("CLI & End-to-End Orchestrator", () => {
       deep_scan_used: false,
       total_source_videos: 1,
       all_videos_verified_100_percent: true,
+      source_certificates: [testCertificate("file-1", 5)],
       clips: [
         {
           clip_id: "clip_01",
@@ -200,9 +202,15 @@ describe("CLI & End-to-End Orchestrator", () => {
       "produce",
       "render",
       "research",
+      "review",
       "setup",
       "share",
     ]);
+
+    const review = program.commands.find((c) => c.name() === "review");
+    expect(review?.options.map((o) => o.long)).toEqual(expect.arrayContaining([
+      "--input", "--output", "--scenario", "--max-clips", "--deep-scan",
+    ]));
 
     const kino = program.commands.find((c) => c.name() === "kino");
     expect(kino?.commands.map((c) => c.name())).toEqual(["export", "open"]);

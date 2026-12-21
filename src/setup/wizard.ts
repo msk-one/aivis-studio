@@ -249,7 +249,7 @@ export async function runSetupWizard(
     let hyperframesMode: HyperFramesMode = options.hyperframesMode ?? baseConfig.hyperframesMode;
 
     // Auto-select subscription defaults when running non-interactively with no API keys set
-    if (!isInteractive && !options.directorModel && !options.authMode) {
+    if (!isInteractive && !options.directorModel && !options.authMode && !envMap.AIVIS_STUDIO_MODEL) {
       if (!envMap.GEMINI_API_KEY && !baseConfig.geminiApiKey) {
         if (codexProbe.loggedIn) {
           directorModel = "astra-6.3";
@@ -351,7 +351,7 @@ export async function runSetupWizard(
         if (key) envMap.GEMINI_API_KEY = key;
       }
 
-      if (directorModel !== "gemini-4-carbon") {
+      if (directorModel !== "gemini-4-carbon" && baseConfig.stage1Backend !== "antigravity") {
         const geminiStage1 = (
           await io.ask(
             "Optional GEMINI_API_KEY for Stage 1 raw video watching (press Enter to skip/keep): ",

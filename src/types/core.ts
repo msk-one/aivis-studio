@@ -718,6 +718,8 @@ export interface PublishArtifacts {
 export interface StudioConfig {
   repoRoot: string;
   aivisSubmoduleDir: string;
+  stage1Backend?: "api" | "antigravity";
+  agyBin?: string;
   hyperframesSubmoduleDir: string;
   hyperframesCliBin: string;
   vendorAssetsDir: string;

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadValidatedManifestBundle, resolveStage1Bundle } from "../src/aivis/bridge.js";
+import { loadValidatedManifestBundle, resolveStage1Bundle, reviewStage1 } from "../src/aivis/bridge.js";
+import { testCertificate } from "./stage1-fixture.js";
 import {
   loadStudioConfig,
   normalizeDirectorModelId,
@@ -360,6 +361,29 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
     expect(heygenCert.hyperframesMode).toBe("heygen");
   });
 
+  it.skipIf(process.platform === "win32")("routes review through the subscription without forwarding Google API keys", async () => {
+    const root = makeTempDir("aivis-review-");
+    const runner = path.join(root, ".venv", "bin", "python");
+    fs.mkdirSync(path.dirname(runner), { recursive: true });
+    fs.writeFileSync(runner, [
+      "#!/bin/sh", "set -eu",
+      'test "$3" = review && test "$4" = --local-dir || exit 1',
+      'test "$AIVIS_GEMINI_BACKEND" = antigravity || exit 2',
+      'test -z "${GEMINI_API_KEY:-}${GOOGLE_API_KEY:-}" || exit 3',
+      'test "$AIVIS_AGY_BIN" = /tmp/stub-agy || exit 4',
+      'test "$6" = --out || exit 5',
+      'printf "{}" > "$7/ranked.json"',
+    ].join("\n"), { mode: 0o700 });
+    const opts = {
+      inputSource: root, workDir: path.join(root, "review"), scenarioPrompt: "Build a bridge",
+      config: loadStudioConfig({ aivisSubmoduleDir: root, stage1Backend: "antigravity",
+        agyBin: "/tmp/stub-agy", geminiApiKey: "must-not-be-forwarded" }),
+    };
+    expect(await reviewStage1(opts)).toBe(path.join(opts.workDir, "ranked.json"));
+    await expect(reviewStage1(opts)).rejects.toThrow(/empty review/);
+    await expect(reviewStage1({ ...opts, inputSource: "--flag" })).rejects.toThrow(/leading hyphens/i);
+  });
+
   it("blocks leading-hyphen inputSource flag injection and path-traversal clip_relpath in bridge", async () => {
     const workDir = makeTempDir("aivis-bridge-");
     const cfg = loadStudioConfig({ geminiApiKey: "AIzaSyDummyKey1234567890123456789" });
@@ -384,6 +408,7 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
         deep_scan_used: false,
         total_source_videos: 1,
         all_videos_verified_100_percent: true,
+        source_certificates: [testCertificate("f1")],
         clips: [
           {
             clip_id: "clip_001",
@@ -439,6 +464,30 @@ describe("Zod schemas & AIVIS Stage 1 Bridge", () => {
     );
 
     expect(() => loadValidatedManifestBundle(evilManifestPath)).toThrow(/traversal/i);
+    const raw = JSON.parse(fs.readFileSync(evilManifestPath, "utf8"));
+    const cert = testCertificate("f1");
+    const window = cert.window_audits[0]!;
+    const attempted = { ...window, overall_passed: false, gate_b_passed: false };
+    const valid = { ...raw, source_certificates: [{ ...cert, window_audits: [attempted, window] }] };
+    expect(Stage1ManifestSchema.safeParse(valid).success).toBe(true);
+    for (const patch of [
+      { all_videos_verified_100_percent: false },
+      { clips: [{ ...raw.clips[0], source_verified_complete: false }] },
+      { source_certificates: undefined },
+      { total_source_videos: 2 },
+      { source_certificates: [testCertificate("different")] },
+      { source_certificates: [cert, cert], total_source_videos: 2 },
+      { source_certificates: [{ ...cert, verified_complete: false }] },
+      { source_certificates: [{ ...cert, covered_ratio: 0.99 }] },
+      { source_certificates: [{ ...cert, window_audits: [attempted] }] },
+      { source_certificates: [{ ...cert, window_audits: [{...window, window_start_sec: 1}] }] },
+      { source_certificates: [{ ...cert, window_audits: [{...window, canary_results: []}] }] },
+      { source_certificates: [{ ...cert, window_audits: [{...window, window_end_sec: 11}] }] },
+      { source_certificates: [{ ...cert, window_audits: [{...window, canary_results: [{passed: true}]}] }] },
+      { source_certificates: [testCertificate("f1", 3)] },
+    ]) {
+      expect(Stage1ManifestSchema.safeParse({ ...valid, ...patch }).success).toBe(false);
+    }
   });
 
   it("validates the real Stage 1 AIVIS manifest bundle when present locally", () => {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import { Command } from "commander";
+import { reviewStage1 } from "./aivis/bridge.js";
 import {
   formatBrandKitSummary,
   loadBrandStyleKit,
@@ -284,6 +285,24 @@ export function buildCliProgram(): Command {
       process.exitCode = 1;
     }
   });
+
+  program
+    .command("review")
+    .description("Verify raw recordings, describe each source and rank moments without cutting clips")
+    .requiredOption("--input <drive-or-folder>", "Local folder or Google Drive source")
+    .requiredOption("--scenario <prompt>", "What the viewer should see")
+    .requiredOption("--output <dir>", "Empty folder for observations, verification and rankings")
+    .option("--max-clips <n>", "Maximum ranked moments", "12")
+    .option("--deep-scan", "Focus the initial watch on the scenario while covering every source")
+    .action(async (opts: { input: string; scenario: string; output: string; maxClips: string; deepScan?: boolean }) => {
+      if (!opts.scenario.trim()) throw new Error("A review requires a scenario.");
+      const ranked = await reviewStage1({
+        config: loadStudioConfig(), inputSource: opts.input, scenarioPrompt: opts.scenario,
+        workDir: opts.output, maxClips: parsePositiveIntOption(opts.maxClips, "--max-clips"),
+        deepScan: opts.deepScan, onProgress: (chunk) => process.stdout.write(chunk),
+      });
+      console.log(ranked);
+    });
 
   const produceCmd = program
     .command("produce")

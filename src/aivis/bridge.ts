@@ -135,23 +135,47 @@ export async function resolveStage1Bundle(
     );
   }
 
+  const stage1OutDir = ensureWithinDirectory(path.resolve(input.workDir), "stage1_bundle");
+  await invokeStage1({ ...input, inputSource: input.inputSource }, "run", stage1OutDir);
+  return loadValidatedManifestBundle(locateGeneratedManifest(stage1OutDir));
+}
+
+interface Stage1Invocation extends ResolveStage1BundleInput {
+  inputSource: string;
+  maxClips?: number;
+  deepScan?: boolean;
+  onProgress?: (text: string) => void;
+}
+
+export async function reviewStage1(input: Stage1Invocation): Promise<string> {
+  const outDir = path.resolve(input.workDir);
+  await invokeStage1(input, "review", outDir);
+  const result = path.join(outDir, "ranked.json");
+  if (!fs.existsSync(result)) throw new Error("Stage 1 did not write ranked.json.");
+  return result;
+}
+
+async function invokeStage1(input: Stage1Invocation, operation: "run" | "review", stage1OutDir: string) {
   const safeInputSource = validateInputSource(input.inputSource);
   const isLocalDir =
     fs.existsSync(safeInputSource) && fs.statSync(safeInputSource).isDirectory();
 
-  const resolvedWorkDir = path.resolve(input.workDir);
-  const stage1OutDir = ensureWithinDirectory(resolvedWorkDir, "stage1_bundle");
+  if (operation === "review" && fs.existsSync(stage1OutDir) && fs.readdirSync(stage1OutDir).length) {
+    throw new Error("Choose an empty review directory to avoid mixing runs.");
+  }
   fs.mkdirSync(stage1OutDir, { recursive: true });
 
   const { command, prefixArgs } = resolveAivisRunner(input.config.aivisSubmoduleDir);
   const args: string[] = [
     ...prefixArgs,
-    "run",
+    operation,
     isLocalDir ? "--local-dir" : "--drive-folder",
     isLocalDir ? path.resolve(safeInputSource) : safeInputSource,
     "--out",
     stage1OutDir,
   ];
+  if (input.deepScan) args.push("--deep-scan");
+  if (input.maxClips !== undefined) args.push("--max-clips", String(input.maxClips));
 
   if (input.scenarioPrompt && input.scenarioPrompt.trim()) {
     const trimmedPrompt = input.scenarioPrompt.trim();
@@ -162,7 +186,13 @@ export async function resolveStage1Bundle(
   }
 
   const env = stripHeygenEnv(process.env);
-  if (input.config.geminiApiKey) {
+  env.AIVIS_GEMINI_BACKEND = input.config.stage1Backend ?? "api";
+  env.AIVIS_AGY_BIN = input.config.agyBin ?? "agy";
+  env.PYTHONUNBUFFERED = "1";
+  if (env.AIVIS_GEMINI_BACKEND === "antigravity") {
+    delete env.GEMINI_API_KEY;
+    delete env.GOOGLE_API_KEY;
+  } else if (input.config.geminiApiKey) {
     env.GEMINI_API_KEY = input.config.geminiApiKey;
   }
 
@@ -173,13 +203,19 @@ export async function resolveStage1Bundle(
   ].filter((v): v is string => Boolean(v));
 
   try {
-    await execFileAsync(command, args, {
+    const execution = execFileAsync(command, args, {
       cwd: input.config.aivisSubmoduleDir,
       env,
-      timeout: input.timeoutMs ?? STAGE1_DEFAULT_TIMEOUT_MS,
+      timeout: input.timeoutMs ?? (input.config.stage1Backend === "antigravity" ? 0 : STAGE1_DEFAULT_TIMEOUT_MS),
       maxBuffer: 20 * 1024 * 1024,
       windowsHide: true,
     });
+    if (input.onProgress) {
+      execution.child.stdout?.on("data", (chunk: Buffer) => {
+        input.onProgress?.(redactSecrets(String(chunk), extraSecrets));
+      });
+    }
+    await execution;
   } catch (err) {
     const errObj = err as { message?: string; stdout?: string; stderr?: string };
     const detail = redactSecrets(
@@ -188,7 +224,4 @@ export async function resolveStage1Bundle(
     );
     throw new Error(`Stage 1 AIVIS run failed:\n${detail}`);
   }
-
-  const manifestPath = locateGeneratedManifest(stage1OutDir);
-  return loadValidatedManifestBundle(manifestPath);
 }
